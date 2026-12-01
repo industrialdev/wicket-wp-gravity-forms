@@ -336,6 +336,11 @@ class Wicket_Gf_Main
         // Fill empty Organization Type choices from the tenant's MDP (validation needs the same choices)
         add_filter('gform_pre_render', [$this, 'gf_mdp_populate_org_type_choices'], 60, 1);
         add_filter('gform_pre_validation', [$this, 'gf_mdp_populate_org_type_choices']);
+        add_filter('gform_pre_submission_filter', [$this, 'gf_mdp_populate_org_type_choices']);
+        add_filter('gform_admin_pre_render', [$this, 'gf_mdp_populate_org_type_choices_admin']);
+
+        // Resend notifications reloads raw form meta, bypassing the hooks above
+        add_filter('gform_before_resend_notifications', [$this, 'gf_mdp_populate_org_type_choices']);
 
         // Inject field slug pills into GF preview mode
         add_filter('gform_field_content', [$this, 'inject_preview_slug_pill'], 10, 2);
@@ -614,6 +619,27 @@ class Wicket_Gf_Main
         $form['fields'] = $this->get_mdp_discovery()->populateOrgTypeChoices($form['fields']);
 
         return $form;
+    }
+
+    /**
+     * Entry detail view and edit renders.
+     *
+     * gform_admin_pre_render also feeds form meta saves (form editor, form
+     * and add-on settings pages); populating there would persist the
+     * choices into form meta on save and freeze the tenant's list, so only
+     * the entry screens are populated. Entry list renders stored values
+     * without this filter and stays out of scope.
+     *
+     * @param array $form
+     * @return array
+     */
+    public function gf_mdp_populate_org_type_choices_admin($form)
+    {
+        if (!in_array(GFForms::get_page(), ['entry_detail', 'entry_detail_edit'], true)) {
+            return $form;
+        }
+
+        return $this->gf_mdp_populate_org_type_choices($form);
     }
 
     /**
