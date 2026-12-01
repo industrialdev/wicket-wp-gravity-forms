@@ -494,6 +494,11 @@ class MdpFieldDiscovery
                     continue;
                 }
 
+                [$conditional_rows, $conditional_hints] = $this->conditional_property_definitions(
+                    is_array($attrs['schema'] ?? null) ? $attrs['schema'] : [],
+                    is_array($uiSchema) ? $uiSchema : []
+                );
+
                 $seen = [];
                 foreach ($properties as $prop_name => $definition) {
                     if (!is_array($definition)) {
@@ -514,16 +519,14 @@ class MdpFieldDiscovery
                         'value' => 'data_field.' . sanitize_text_field($key) . '.' . sanitize_text_field((string) $prop_name),
                         'label' => sanitize_text_field($schemaLabel) . ': ' . sanitize_text_field($propLabel),
                         'type'  => $type,
-                        'required_when' => null,
+                        'required_when' => $conditional_hints[(string) $prop_name] ?? null,
                     ];
                 }
 
                 // Root definitions win: a conditional branch definition of an
-                // already-exposed property is skipped, not merged.
-                foreach ($this->conditional_property_definitions(
-                    is_array($attrs['schema'] ?? null) ? $attrs['schema'] : [],
-                    is_array($uiSchema) ? $uiSchema : []
-                ) as [$prop_name, $definition, $type, $required_when]) {
+                // already-exposed property is skipped, not merged. Branch
+                // requirements still annotate the root row via the hints.
+                foreach ($conditional_rows as [$prop_name, $definition, $type, $required_when]) {
                     $prop_name = (string) $prop_name;
                     if (isset($seen[$prop_name])) {
                         continue;
@@ -595,17 +598,19 @@ class MdpFieldDiscovery
      * required siblings and carry no definitions. `if/then` is not walked:
      * no tenant seed uses it yet (YAGNI).
      *
-     * @return array<int, array{0: string, 1: array<string, mixed>, 2: string, 3: array{trigger: string, value: mixed, trigger_label: string}|null}>
+     * @return array{0: array<int, array{0: string, 1: array<string, mixed>, 2: string, 3: array{trigger: string, value: mixed, trigger_label: string}|null}>, 1: array<string, array{trigger: string, value: mixed, trigger_label: string}>} Rows, plus hints keyed by property name; hints may outlive rows when the sibling is declared at the root.
      */
     private function conditional_property_definitions(array $schema, array $uiSchema): array
     {
-        $out = [];
         $typed = [];
+        $definitions = [];
+        $hints = [];
 
-        // First typed definition of a property wins across branches; the
-        // trigger property itself repeats enum-only per branch and is
-        // skipped, so required_when only lands on genuine siblings.
-        $collect = function (array $source, ?string $trigger) use (&$out, &$typed, $uiSchema): void {
+        // First typed branch wins the row definition. Requirements are read
+        // per branch, not per property declaration: a branch may require a
+        // sibling it does not redeclare. Same-trigger values join in walk
+        // order; a different trigger keeps the first hint.
+        $collect = function (array $source, ?string $trigger) use (&$typed, &$definitions, &$hints, $uiSchema): void {
             $props = is_array($source['properties'] ?? null) ? $source['properties'] : [];
             $required = is_array($source['required'] ?? null) ? array_map('strval', $source['required']) : [];
 
@@ -620,22 +625,26 @@ class MdpFieldDiscovery
                     continue;
                 }
                 $typed[$prop_name] = true;
+                $definitions[$prop_name] = [$definition, $type];
+            }
 
-                $when = null;
-                if ($trigger !== null && in_array($prop_name, $required, true)) {
-                    $trigger_def = is_array($props[$trigger] ?? null) ? $props[$trigger] : [];
-                    $value = $trigger_def['const']
-                        ?? (is_array($trigger_def['enum'] ?? null) ? ($trigger_def['enum'][0] ?? null) : null);
-                    if ($value !== null) {
-                        $when = [
-                            'trigger' => $trigger,
-                            'value' => $value,
-                            'trigger_label' => $this->conditional_trigger_label($trigger, $trigger_def, $uiSchema),
-                        ];
-                    }
+            if ($trigger === null) {
+                return;
+            }
+            foreach ($required as $prop_name) {
+                if ($prop_name === $trigger) {
+                    continue;
                 }
-
-                $out[] = [$prop_name, $definition, $type, $when];
+                if (!isset($hints[$prop_name])) {
+                    $when = $this->conditional_required_when($trigger, $props, $uiSchema);
+                    if ($when !== null) {
+                        $hints[$prop_name] = $when;
+                    }
+                    continue;
+                }
+                if ($hints[$prop_name]['trigger'] === $trigger) {
+                    $this->merge_required_when_value($hints[$prop_name], $trigger, $props, $uiSchema);
+                }
             }
         };
 
@@ -665,7 +674,72 @@ class MdpFieldDiscovery
             }
         }
 
-        return $out;
+        $out = [];
+        foreach ($definitions as $prop_name => [$definition, $type]) {
+            $out[] = [$prop_name, $definition, $type, $hints[$prop_name] ?? null];
+        }
+
+        return [$out, $hints];
+    }
+
+    /**
+     * required_when payload for a sibling required in a dependency branch,
+     * or null when the branch defines no trigger value.
+     *
+     * Const and single-value enums keep their raw value (read-time
+     * formatting must see booleans); multi-value enums join formatted
+     * values so the hint reads "a / b", not "a".
+     */
+    private function conditional_required_when(string $trigger, array $props, array $uiSchema): ?array
+    {
+        $trigger_def = is_array($props[$trigger] ?? null) ? $props[$trigger] : [];
+        $value = $trigger_def['const'] ?? null;
+        if ($value === null && is_array($trigger_def['enum'] ?? null) && $trigger_def['enum'] !== []) {
+            $enum = array_values($trigger_def['enum']);
+            $value = count($enum) === 1
+                ? $enum[0]
+                : implode(' / ', array_map($this->format_required_when_value(...), $enum));
+        }
+
+        if ($value === null) {
+            return null;
+        }
+
+        return [
+            'trigger' => $trigger,
+            'value' => $value,
+            'trigger_label' => $this->conditional_trigger_label($trigger, $trigger_def, $uiSchema),
+        ];
+    }
+
+    /**
+     * Fold a second branch's trigger value into an existing hint for the
+     * same trigger. Raw single values stay raw until a second value
+     * arrives; repeated values dedupe, including segments of overlapping
+     * multi-value enums.
+     */
+    private function merge_required_when_value(array &$hint, string $trigger, array $props, array $uiSchema): void
+    {
+        $when = $this->conditional_required_when($trigger, $props, $uiSchema);
+        if ($when === null) {
+            return;
+        }
+
+        $new = $this->format_required_when_value($when['value']);
+        $segments = is_string($hint['value'])
+            ? explode(' / ', $hint['value'])
+            : [$this->format_required_when_value($hint['value'])];
+
+        $added = false;
+        foreach (explode(' / ', $new) as $segment) {
+            if (!in_array($segment, $segments, true)) {
+                $segments[] = $segment;
+                $added = true;
+            }
+        }
+        if ($added) {
+            $hint['value'] = implode(' / ', $segments);
+        }
     }
 
     /**
