@@ -1928,6 +1928,7 @@ class Wicket_Gf_Main
                 'staleObject' => __('Saved Target Object "%s" does not belong to the form Entity Type. Re-select the Target Object or disable MDP mapping.', 'wicket-gf'),
                 /* translators: %s: Target Field value */
                 'staleField' => __('Saved Target Field "%s" is not available for this Target Object right now. Re-select the Target Field or disable MDP mapping.', 'wicket-gf'),
+                'noEntityType' => __('Select an Entity Type in the MDP Mapping section to enable mapping.', 'wicket-gf'),
                 /* translators: %d: number of field names not listed */
                 'more' => __('%d more', 'wicket-gf'),
                 'person' => __('Person', 'wicket-gf'),
@@ -2429,8 +2430,11 @@ class Wicket_Gf_Main
 
                 if (targetObject && !targetObjectState.hasSelectedValue) {
                     // Keep the saved config (flipping back restores it) and flag
-                    // it; validation Rule 0b blocks the save.
-                    wicketMdpShowWarning(wicketMdpFormat(wicketMdpI18n.staleObject, [wicketMdpObjectLabel(targetObject)]));
+                    // it; validation blocks the save (Rule 1 without an entity
+                    // type, Rule 0b otherwise).
+                    wicketMdpShowWarning(formConfig.entityType
+                        ? wicketMdpFormat(wicketMdpI18n.staleObject, [wicketMdpObjectLabel(targetObject)])
+                        : wicketMdpI18n.noEntityType);
                     wicketMdpToggle($targetFieldRow, false);
                     return;
                 }
@@ -2579,6 +2583,14 @@ class Wicket_Gf_Main
                         continue;
                     }
 
+                    // Rule 1 must outrank Rule 0b: with no entity type the
+                    // allowed list is empty and every kept mapping would be
+                    // misread as an entity mismatch.
+                    if (!formConfig.entityType) {
+                        mdpErrors.push(displayName + ': <?php esc_html_e('Select an Entity Type in the MDP Mapping section to enable mapping.', 'wicket-gf'); ?>');
+                        continue;
+                    }
+
                     // Rule 0b: target object must belong to the form's entity type.
                     // Guards against a stale person mapping on an organization form
                     // (or vice versa) after an entity type change.
@@ -2586,12 +2598,6 @@ class Wicket_Gf_Main
                     var objectAllowed = allowedObjects.some(function(choice) { return choice.value === targetObject; });
                     if (targetObject && !objectAllowed) {
                         mdpErrors.push(displayName + ': <?php esc_html_e('The selected Target Object does not belong to the form Entity Type. Re-select the Target Object or disable MDP mapping.', 'wicket-gf'); ?>');
-                        continue;
-                    }
-
-                    // Rule 1: MDP enabled but form has no entity type
-                    if (!formConfig.entityType) {
-                        mdpErrors.push(displayName + ': <?php esc_html_e('Select an Entity Type in the MDP Mapping section to enable mapping.', 'wicket-gf'); ?>');
                         continue;
                     }
 
