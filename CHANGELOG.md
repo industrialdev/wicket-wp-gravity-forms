@@ -5,6 +5,18 @@ This project adheres to [Semantic Versioning](https://semver.org/).
 
 <!-- new releases inserted below this line -->
 
+## [2.13.0] - 2026-12-01
+
+### Added
+- **mdp:** add all org profile targets and type choices (WWID-3032)
+
+### Fixed
+- **mdp:** hook org type choices into submission filter and admin renders (WWID-3032)
+
+### Maintenance
+- sync PR template stub with agent-first spec
+
+
 ## [2.12.0] - 2026-11-25
 
 ### Fixed
