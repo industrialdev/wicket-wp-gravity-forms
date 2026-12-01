@@ -5,6 +5,13 @@ This project adheres to [Semantic Versioning](https://semver.org/).
 
 <!-- new releases inserted below this line -->
 
+## [2.14.0] - 2026-12-01
+
+### Fixed
+- **mdp:** prompt for entity type before flagging stale mappings (WWID-3030)
+- **mdp:** confirm entity flips, warn on stale mappings (WWID-3030)
+
+
 ## [2.13.0] - 2026-12-01
 
 ### Added
