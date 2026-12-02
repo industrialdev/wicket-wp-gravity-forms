@@ -967,9 +967,9 @@ class MdpFieldDiscovery
      * registry.
      *
      * The registry is the only source whose sublist keys the MDP accepts
-     * on PATCH; keys outside it are dropped silently server-side. An MDP
-     * without the registry endpoint falls back to sampling a person
-     * record.
+     * on PATCH when its feature flag is on. A registry endpoint failure
+     * or an empty registry (flag off, where legacy placeholder sublist
+     * keys remain writable) falls back to sampling a person record.
      *
      * @return array<array{value: string, label: string}>
      */
@@ -986,10 +986,19 @@ class MdpFieldDiscovery
             }
 
             try {
-                return $this->discoverPreferencesFromRegistry($client);
+                $fields = $this->discoverPreferencesFromRegistry($client);
             } catch (\Throwable $e) {
                 return $this->discoverPreferencesFromPerson($client);
             }
+
+            if ($fields !== null) {
+                return $fields;
+            }
+
+            // Null means the registry feature is off, and the server still
+            // accepts the legacy placeholder sublist keys there. Keep the
+            // person sample so existing mappings keep validating.
+            return $this->discoverPreferencesFromPerson($client);
         } catch (\Throwable $e) {
             return [];
         }
@@ -1001,18 +1010,25 @@ class MdpFieldDiscovery
      * GET communication_preferences/available returns the tenant's
      * registry ordered by weight; parent rows with children expand into
      * one option per child, labeled "Child (Parent)". An empty registry
-     * (tenant feature flag off) is a valid state, so the email opt-in is
-     * always emitted first. Labels use the English description as the
-     * canonical source to keep the shared cache locale-stable.
+     * means the tenant communication_preferences feature is off, not a
+     * misconfiguration: the server still accepts the legacy placeholder
+     * sublist keys there, so the return is null and the caller falls
+     * back to the person sample to keep existing mappings valid. Labels
+     * use the English description as the canonical source to keep the
+     * shared cache locale-stable.
      *
      * @param mixed $client Wicket API client instance.
-     * @return array<array{value: string, label: string}>
+     * @return array<array{value: string, label: string}>|null Null when the registry has no rows.
      */
-    protected function discoverPreferencesFromRegistry($client): array
+    protected function discoverPreferencesFromRegistry($client): ?array
     {
         $response = $client->get('communication_preferences/available?include=children');
 
         $rows = is_array($response['data'] ?? null) ? $response['data'] : [];
+
+        if ($rows === []) {
+            return null;
+        }
 
         // Children ride the JSON:API `included` envelope, not the parent row.
         $included = [];
@@ -1028,6 +1044,13 @@ class MdpFieldDiscovery
 
         foreach ($rows as $row) {
             if (!is_array($row)) {
+                continue;
+            }
+
+            // The endpoint returns every row flat, children included; each
+            // child is owned by its parent's pass below, not this one.
+            $parent_link = $row['relationships']['parent']['data'] ?? null;
+            if (!empty($parent_link)) {
                 continue;
             }
 
@@ -1047,6 +1070,8 @@ class MdpFieldDiscovery
 
             $child_refs = $row['relationships']['children']['data'] ?? [];
             if (is_array($child_refs) && $child_refs !== []) {
+                $emitted = 0;
+
                 foreach ($child_refs as $child_ref) {
                     $child = $included[(string) ($child_ref['id'] ?? '')] ?? null;
                     $child_attrs = is_array($child['attributes'] ?? null) ? $child['attributes'] : [];
@@ -1055,10 +1080,20 @@ class MdpFieldDiscovery
                         continue;
                     }
                     $seen[$child_key] = true;
+                    $emitted++;
 
                     $fields[] = [
                         'value' => 'communications.sublists.' . sanitize_text_field($child_key),
                         'label' => sanitize_text_field($this->registry_row_label($child_attrs, $child_key) . ' (' . $label . ')'),
+                    ];
+                }
+
+                // Child rows missing from `included`: offer the parent key
+                // (the server accepts it) rather than dropping the item.
+                if ($emitted === 0) {
+                    $fields[] = [
+                        'value' => 'communications.sublists.' . sanitize_text_field($key),
+                        'label' => sanitize_text_field($label),
                     ];
                 }
 
