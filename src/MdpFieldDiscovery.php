@@ -14,7 +14,7 @@ defined('ABSPATH') || exit;
  * - person_profile: static attributes from MDP PATCH schema
  * - org_profile: static attributes from MDP PATCH schema
  * - additional_info: dynamic discovery via GET /json_schemas API endpoint
- * - preferences: dynamic discovery via person communications
+ * - preferences: dynamic discovery via the MDP communication preferences registry
  *
  * All methods return arrays of ['value' => string, 'label' => string]
  * for direct consumption by GF dropdowns.
@@ -76,8 +76,14 @@ class MdpFieldDiscovery
 
     /**
      * Transient key for caching preferences discovery results.
+     *
+     * Bumped to v2 in WWID-3018: discovery moved from a person-sample to
+     * the communication preferences registry, so the payload now carries
+     * registry labels and sublist targets. A stale v1 transient would
+     * keep hiding those targets for 12h and let the form-save sanitizer
+     * strip newly mapped sublists.
      */
-    private const CACHE_KEY_PREFS = 'wicket_gf_mdp_preferences';
+    private const CACHE_KEY_PREFS = 'wicket_gf_mdp_preferences_v2';
 
     /**
      * Default cache TTL in seconds (12 hours). Filterable.
@@ -563,7 +569,8 @@ class MdpFieldDiscovery
     }
 
     /**
-     * Preferences fields (dynamic discovery via person communications).
+     * Preferences fields (dynamic discovery via the communication
+     * preferences registry).
      *
      * Discovers available communication sublist keys from the MDP API.
      * Results are cached as a transient for CACHE_TTL seconds.
@@ -588,9 +595,9 @@ class MdpFieldDiscovery
         $fields = $this->discoverPreferenceFields();
 
         if ($fields === []) {
-            // Empty preferences are ambiguous (no sublists configured vs no
-            // API access). Treat as failure so consumers never strip saved
-            // preference mappings on a suspected outage.
+            // A healthy API always yields at least the email opt-in, so an
+            // empty result can only mean an outage. Treat it as failure so
+            // consumers never strip saved preference mappings on one.
             $this->discovery_failed = true;
             set_transient(self::CACHE_KEY_API_FAIL, 1, self::CACHE_TTL_FAIL);
 
@@ -956,10 +963,13 @@ class MdpFieldDiscovery
     }
 
     /**
-     * Discover preference fields from MDP communications config.
+     * Discover preference fields from the MDP communication preferences
+     * registry.
      *
-     * Fetches a person record to extract available sublist keys,
-     * or falls back to a dedicated config endpoint if available.
+     * The registry is the only source whose sublist keys the MDP accepts
+     * on PATCH; keys outside it are dropped silently server-side. An MDP
+     * without the registry endpoint falls back to sampling a person
+     * record.
      *
      * @return array<array{value: string, label: string}>
      */
@@ -975,66 +985,120 @@ class MdpFieldDiscovery
                 return [];
             }
 
-            // Use the communications config endpoint if available,
-            // otherwise fetch a sample person to discover sublists
             try {
-                $response = $client->get('people/communications/config');
-                $config = $response['data'] ?? [];
-
-                if (!empty($config)) {
-                    return $this->parsePreferenceConfig($config);
-                }
+                return $this->discoverPreferencesFromRegistry($client);
             } catch (\Throwable $e) {
-                // Endpoint may not exist; fall through to person-based discovery
+                return $this->discoverPreferencesFromPerson($client);
             }
-
-            // Fallback: discover from a person record's communications sublists
-            return $this->discoverPreferencesFromPerson($client);
         } catch (\Throwable $e) {
             return [];
         }
     }
 
     /**
-     * Parse a communications config response into field options.
+     * Parse the communication preferences registry into field options.
      *
-     * @param array $config Communications config data from API.
+     * GET communication_preferences/available returns the tenant's
+     * registry ordered by weight; parent rows with children expand into
+     * one option per child, labeled "Child (Parent)". An empty registry
+     * (tenant feature flag off) is a valid state, so the email opt-in is
+     * always emitted first. Labels use the English description as the
+     * canonical source to keep the shared cache locale-stable.
+     *
+     * @param mixed $client Wicket API client instance.
      * @return array<array{value: string, label: string}>
      */
-    protected function parsePreferenceConfig(array $config): array
+    protected function discoverPreferencesFromRegistry($client): array
     {
-        $fields = [];
+        $response = $client->get('communication_preferences/available?include=children');
 
-        // Top-level email preference
-        if (isset($config['email'])) {
+        $rows = is_array($response['data'] ?? null) ? $response['data'] : [];
+
+        // Children ride the JSON:API `included` envelope, not the parent row.
+        $included = [];
+        foreach (is_array($response['included'] ?? null) ? $response['included'] : [] as $row) {
+            if (is_array($row) && isset($row['id'])) {
+                $included[(string) $row['id']] = $row;
+            }
+        }
+
+        $fields = [];
+        $seen = [];
+        $email_label = '';
+
+        foreach ($rows as $row) {
+            if (!is_array($row)) {
+                continue;
+            }
+
+            $attrs = is_array($row['attributes'] ?? null) ? $row['attributes'] : [];
+            $key = (string) ($attrs['sublist_key'] ?? '');
+            if ($key === '' || isset($seen[$key])) {
+                continue;
+            }
+            $seen[$key] = true;
+
+            $label = $this->registry_row_label($attrs, $key);
+
+            if ($key === 'email') {
+                $email_label = $label;
+                continue;
+            }
+
+            $child_refs = $row['relationships']['children']['data'] ?? [];
+            if (is_array($child_refs) && $child_refs !== []) {
+                foreach ($child_refs as $child_ref) {
+                    $child = $included[(string) ($child_ref['id'] ?? '')] ?? null;
+                    $child_attrs = is_array($child['attributes'] ?? null) ? $child['attributes'] : [];
+                    $child_key = (string) ($child_attrs['sublist_key'] ?? '');
+                    if ($child_key === '' || isset($seen[$child_key])) {
+                        continue;
+                    }
+                    $seen[$child_key] = true;
+
+                    $fields[] = [
+                        'value' => 'communications.sublists.' . sanitize_text_field($child_key),
+                        'label' => sanitize_text_field($this->registry_row_label($child_attrs, $child_key) . ' (' . $label . ')'),
+                    ];
+                }
+
+                continue;
+            }
+
             $fields[] = [
-                'value' => 'communications.email',
-                'label' => __('Email Opt-in', 'wicket-gf'),
+                'value' => 'communications.sublists.' . sanitize_text_field($key),
+                'label' => sanitize_text_field($label),
             ];
         }
 
-        // Sublist preferences
-        $sublists = $config['sublists'] ?? [];
-        if (is_array($sublists)) {
-            foreach ($sublists as $key => $meta) {
-                $label = is_array($meta) && isset($meta['label'])
-                    ? $meta['label']
-                    : ucwords(str_replace(['_', '-'], ' ', (string) $key));
-
-                $fields[] = [
-                    'value' => 'communications.sublists.' . sanitize_text_field((string) $key),
-                    'label' => sanitize_text_field($label),
-                ];
-            }
-        }
+        // The email opt-in exists on every person record regardless of the
+        // registry, so it is offered even when the registry has no email row.
+        array_unshift($fields, [
+            'value' => 'communications.email',
+            'label' => sanitize_text_field($email_label !== '' ? $email_label : __('Email Opt-in', 'wicket-gf')),
+        ]);
 
         return $fields;
     }
 
     /**
+     * English-canonical label for one registry row.
+     *
+     * @param array  $attrs Row attributes.
+     * @param string $key   Row sublist key.
+     * @return string
+     */
+    private function registry_row_label(array $attrs, string $key): string
+    {
+        return (string) ($attrs['description_en'] ?? '')
+            ?: (string) ($attrs['description'] ?? '')
+            ?: ucwords(str_replace(['_', '-'], ' ', $key));
+    }
+
+    /**
      * Discover preference fields by examining a person's communications data.
      *
-     * Fallback when no dedicated config endpoint exists.
+     * Fallback when the registry endpoint is unavailable.
      *
      * @param mixed $client Wicket API client instance.
      * @return array<array{value: string, label: string}>
