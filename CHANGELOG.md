@@ -5,6 +5,14 @@ This project adheres to [Semantic Versioning](https://semver.org/).
 
 <!-- new releases inserted below this line -->
 
+## [2.14.1] - 2026-12-02
+
+### Fixed
+- **mdp:** merge sibling hints across conditional schema branches (WWID-3024)
+- **mdp:** harden conditional discovery against malformed schemas
+- **mdp:** expose conditionally declared schema properties as targets
+
+
 ## [2.14.0] - 2026-12-01
 
 ### Fixed
