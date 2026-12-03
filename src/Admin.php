@@ -442,10 +442,11 @@ class Admin
         echo '<div style="padding:8px 0;">';
 
         // Status badge
+        $label = $status === 'partial_success' ? 'PARTIAL' : strtoupper($status);
         printf(
             '<span style="display:inline-block;padding:2px 8px;border-radius:3px;color:#fff;background:%s;font-weight:600;font-size:12px;">%s</span>',
             esc_attr($color),
-            strtoupper($status)
+            $label
         );
 
         // Timestamp
