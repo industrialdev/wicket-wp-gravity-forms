@@ -431,10 +431,11 @@ class Admin
 
         // Status badge colors
         $colors = [
-            'success' => '#2ea043',
-            'failed'  => '#d63638',
-            'pending' => '#dba617',
-            'skipped' => '#6c757d',
+            'success'         => '#2ea043',
+            'partial_success' => '#dba617',
+            'failed'          => '#d63638',
+            'pending'         => '#dba617',
+            'skipped'         => '#6c757d',
         ];
         $color = $colors[$status] ?? '#6c757d';
 
@@ -471,6 +472,25 @@ class Admin
                 );
             }
             echo '</ul>';
+        }
+
+        // Dropped fields (WWID-3029): name each lost target and why.
+        $dropped = $meta['dropped'] ?? [];
+        if (!empty($dropped) && is_array($dropped)) {
+            echo '<div style="margin:8px 0 0;padding:6px 8px;background:#fcf9e8;border-left:3px solid #dba617;font-size:12px;">';
+            echo '<strong>' . esc_html__('Dropped fields', 'wicket-gf') . '</strong>';
+            echo '<ul style="margin:4px 0 0;padding-left:16px;">';
+            foreach ($dropped as $drop) {
+                if (!is_array($drop)) {
+                    continue;
+                }
+                printf(
+                    '<li><code>%s</code>: %s</li>',
+                    esc_html((string) ($drop['target'] ?? '')),
+                    esc_html((string) ($drop['reason'] ?? ''))
+                );
+            }
+            echo '</ul></div>';
         }
 
         echo '</div>';
