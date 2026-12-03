@@ -36,6 +36,13 @@ class MdpSyncEngine
     public const STATUS_SKIPPED = 'skipped';
 
     /**
+     * Terminal status for a sync where some targets persisted and others
+     * were dropped. Deliberately distinct from STATUS_SUCCESS: a partial
+     * sync must never render as a clean success in entry meta or logs.
+     */
+    public const STATUS_PARTIAL_SUCCESS = 'partial_success';
+
+    /**
      * Target objects that belong to each entity type.
      *
      * A mapping whose target object is not in the entity's list would write
@@ -1108,6 +1115,8 @@ class MdpSyncEngine
         }
 
         $objects = [];
+        $dropped = [];
+        $dropped_objects = [];
 
         try {
             // Guarded with the request below: this runs on every mapped
@@ -1115,6 +1124,16 @@ class MdpSyncEngine
             // sync status, never a 500 after the entry was saved.
             $contact_groups = array_intersect_key($grouped, array_flip(self::CONTACT_OBJECTS));
             $profile_groups = array_diff_key($grouped, $contact_groups);
+            $profile_groups = $this->drop_invalid_targets($profile_groups, $dropped, $dropped_objects);
+
+            // Objects whose every row was dropped pre-push never reach a
+            // PATCH; seed them false so the result map keeps the target key.
+            foreach (array_unique($dropped_objects) as $obj) {
+                if (!isset($profile_groups[$obj])) {
+                    $objects[$obj] = false;
+                }
+            }
+
             $payload = $this->build_patch_payload($entity_type, $uuid, $profile_groups);
 
             $failures = [];
@@ -1145,14 +1164,16 @@ class MdpSyncEngine
                     $client->patch($endpoint, ['json' => $payload]);
 
                     foreach (array_keys($profile_groups) as $obj) {
-                        $objects[$obj] = true;
+                        $objects[$obj] = !in_array($obj, $dropped_objects, true);
                     }
                 } catch (RequestException $e) {
                     $body = $e->hasResponse() ? (string) $e->getResponse()->getBody() : '';
 
-                    $failures[] = $this->summarize_api_error((int) $e->getCode(), $body);
-                    foreach (array_keys($profile_groups) as $obj) {
-                        $objects[$obj] = false;
+                    if (!$this->retry_with_isolation($client, $endpoint, $e, $body, $payload, $merged ?? [], $profile_groups, $objects, $dropped)) {
+                        $failures[] = $this->summarize_api_error((int) $e->getCode(), $body);
+                        foreach (array_keys($profile_groups) as $obj) {
+                            $objects[$obj] = false;
+                        }
                     }
                 }
             }
@@ -1175,25 +1196,274 @@ class MdpSyncEngine
             }
 
             if (empty($failures) && empty($objects)) {
-                return ['success' => true, 'message' => 'No attributes to update', 'objects' => []];
+                return ['success' => true, 'status' => self::STATUS_SUCCESS, 'message' => 'No attributes to update', 'objects' => [], 'dropped' => $dropped];
             }
 
             if (empty($failures)) {
-                return ['success' => true, 'message' => 'MDP sync successful', 'objects' => $objects];
+                if ($dropped !== []) {
+                    // Partial is never success: a submission that silently
+                    // lost fields must not render clean in meta or logs.
+                    return [
+                        'success' => false,
+                        'status'  => self::STATUS_PARTIAL_SUCCESS,
+                        'message' => 'MDP sync persisted some mapped fields; others were dropped',
+                        'objects' => $objects,
+                        'dropped' => $dropped,
+                    ];
+                }
+
+                return ['success' => true, 'status' => self::STATUS_SUCCESS, 'message' => 'MDP sync successful', 'objects' => $objects, 'dropped' => $dropped];
             }
 
             $message = mb_substr(implode(' | ', $failures), 0, 2000);
 
-            return ['success' => false, 'message' => $message, 'objects' => $objects];
+            return ['success' => false, 'status' => self::STATUS_FAILED, 'message' => $message, 'objects' => $objects, 'dropped' => $dropped];
         } catch (\Throwable $e) {
             return [
                 'success' => false,
+                'status'  => self::STATUS_FAILED,
                 'message' => 'Sync failed: ' . $e->getMessage(),
                 // Union keeps results already recorded (e.g. a profile PATCH
                 // that succeeded before the throw) intact; unknown keys fail.
                 'objects' => array_fill_keys(array_keys($grouped), false) + $objects,
+                'dropped' => $dropped,
             ];
         }
+    }
+
+    /**
+     * Drop profile-group values the fetched schema constraints reject.
+     *
+     * Enum membership (strict compare on the cast value) and scalar type
+     * only; the API owns the rest of JSON Schema. Unknown constraint rows
+     * fail open and send unchanged. Reasons never carry the submitted
+     * value: failure meta must not become a value-echo channel.
+     *
+     * @param array $profile_groups  target object => rows; filtered in place semantics.
+     * @param array $dropped         appended with one entry per dropped target.
+     * @param array $dropped_objects appended with the target object of each drop.
+     * @return array profile groups with rejected rows removed.
+     */
+    protected function drop_invalid_targets(array $profile_groups, array &$dropped, array &$dropped_objects): array
+    {
+        $constraints = [];
+        $type_map = [];
+        if (isset($this->discovery) && method_exists($this->discovery, 'getPropertyConstraints')) {
+            $constraints = $this->discovery->getPropertyConstraints();
+            $type_map = $this->discovery->getPropertyTypeMap();
+        }
+        if (!is_array($constraints) || $constraints === []) {
+            return $profile_groups;
+        }
+
+        $filtered = [];
+        foreach ($profile_groups as $obj => $fields) {
+            $rows = [];
+            foreach ($fields as $row) {
+                $target = (string) ($row['target_field'] ?? '');
+                $parts = $this->parse_data_field_target($target);
+                $constraint = is_array($constraints[$parts['schema_slug'] ?? ''][$parts['property'] ?? ''] ?? null)
+                    ? $constraints[$parts['schema_slug']][$parts['property']]
+                    : null;
+
+                if ($parts === null || $constraint === null) {
+                    $rows[] = $row;
+                    continue;
+                }
+
+                $value = $this->cast_value($row['value'] ?? null, $type_map[$target] ?? '');
+                $reason = $this->constraint_violation($value, $constraint);
+                if ($reason === null) {
+                    $rows[] = $row;
+                    continue;
+                }
+
+                $dropped[] = [
+                    'target'      => $target,
+                    'schema_slug' => $parts['schema_slug'],
+                    'property'    => $parts['property'],
+                    'reason'      => $reason,
+                ];
+                $dropped_objects[] = $obj;
+            }
+
+            if ($rows !== []) {
+                $filtered[$obj] = $rows;
+            }
+        }
+
+        return $filtered;
+    }
+
+    /**
+     * Why a cast value violates a schema constraint, or null when clean.
+     *
+     * @return string|null
+     */
+    private function constraint_violation(mixed $value, array $constraint): ?string
+    {
+        if (is_array($value)) {
+            // Array targets (multi-select) and their per-item enums are out
+            // of scope for local checks; the API validates the whole set.
+            return null;
+        }
+
+        $type_ok = match ($constraint['type'] ?? '') {
+            'boolean' => is_bool($value),
+            'integer' => is_int($value),
+            'number'  => is_int($value) || is_float($value),
+            'string'  => is_string($value),
+            default   => true,
+        };
+        if (!$type_ok) {
+            return 'value does not match the schema type for this field';
+        }
+
+        $enum = $constraint['enum'] ?? null;
+        if (is_array($enum) && $enum !== [] && !in_array($value, $enum, true)) {
+            return 'value is not one of the schema-allowed options for this field';
+        }
+
+        return null;
+    }
+
+    /**
+     * One-pass isolation retry for a schema-attributed 422.
+     *
+     * The first PATCH carries every mapped field in one body, so one bad
+     * value rejects the whole record (WWID-3029). When the API names at
+     * least one schema slug, retry once: profile attributes without
+     * data_fields, then one single-entry PATCH per surviving merged entry
+     * (staging-probed semantics: an omitted data_fields key touches
+     * nothing, and a single entry merges alone). Slugs the error named are
+     * dropped and reported, never re-sent. Any failure inside the pass
+     * aborts it; the caller records the original summary and fails all.
+     *
+     * @param array  $payload         the failed PATCH payload.
+     * @param array  $merged          merged data_fields entries from the aborted PATCH.
+     * @param array  $profile_groups  target object => rows (post-validation).
+     * @param array  $objects         result map, updated in place.
+     * @param array  $dropped         dropped list, appended in place.
+     * @return bool true when the isolation pass ran and persisted something.
+     */
+    protected function retry_with_isolation(
+        object $client,
+        string $endpoint,
+        RequestException $e,
+        string $body,
+        array $payload,
+        array $merged,
+        array $profile_groups,
+        array &$objects,
+        array &$dropped
+    ): bool {
+        if (!$e->hasResponse() || $e->getResponse()->getStatusCode() !== 422) {
+            return false;
+        }
+
+        $failed_slugs = $this->failed_schema_slugs($body);
+        if ($failed_slugs === []) {
+            return false;
+        }
+
+        $retry_payload = $payload;
+        unset($retry_payload['data']['attributes']['data_fields']);
+        if (empty($retry_payload['data']['attributes'])) {
+            return false;
+        }
+
+        try {
+            $client->patch($endpoint, ['json' => $retry_payload]);
+            foreach (array_keys($profile_groups) as $obj) {
+                if (!$this->object_targets_slug($obj, $profile_groups, $failed_slugs)) {
+                    $objects[$obj] = true;
+                }
+            }
+        } catch (RequestException $retry_error) {
+            return false;
+        }
+
+        foreach ($failed_slugs as $slug) {
+            foreach ($profile_groups as $obj => $fields) {
+                foreach ($fields as $row) {
+                    $parts = $this->parse_data_field_target((string) ($row['target_field'] ?? ''));
+                    if ($parts === null || $parts['schema_slug'] !== $slug) {
+                        continue;
+                    }
+
+                    $dropped[] = [
+                        'target'      => (string) $row['target_field'],
+                        'schema_slug' => $slug,
+                        'property'    => $parts['property'],
+                        'reason'      => 'MDP rejected the value for this field',
+                    ];
+                    $objects[$obj] = false;
+                }
+            }
+        }
+
+        foreach (array_values($merged) as $entry) {
+            $slug = is_string($entry['schema_slug'] ?? null) ? $entry['schema_slug'] : '';
+            if ($slug === '' || in_array($slug, $failed_slugs, true)) {
+                continue;
+            }
+
+            try {
+                $client->patch($endpoint, ['json' => ['data' => ['attributes' => ['data_fields' => [$entry]]]]]);
+            } catch (RequestException $entry_error) {
+                foreach (array_keys($profile_groups) as $obj) {
+                    if ($this->object_targets_slug($obj, $profile_groups, [$slug])) {
+                        $objects[$obj] = false;
+                    }
+                }
+            }
+        }
+
+        return true;
+    }
+
+    /**
+     * Schema slugs the API's validation body attributes errors to.
+     *
+     * Mirrors summarize_api_error's envelope reading: errors[].meta.schema_slug.
+     *
+     * @return list<string>
+     */
+    private function failed_schema_slugs(string $body): array
+    {
+        $decoded = json_decode($body, true);
+        $errors = is_array($decoded['errors'] ?? null) ? $decoded['errors'] : [];
+
+        $slugs = [];
+        foreach ($errors as $error) {
+            if (!is_array($error)) {
+                continue;
+            }
+            $meta = is_array($error['meta'] ?? null) ? $error['meta'] : [];
+            $slug = $meta['schema_slug'] ?? null;
+            if (is_string($slug) && $slug !== '') {
+                $slugs[] = $slug;
+            }
+        }
+
+        return array_values(array_unique($slugs));
+    }
+
+    /**
+     * Whether a target object maps any data_field row onto the given slugs.
+     *
+     * @param list<string> $slugs
+     */
+    private function object_targets_slug(string $obj, array $profile_groups, array $slugs): bool
+    {
+        foreach ($profile_groups[$obj] ?? [] as $row) {
+            $parts = $this->parse_data_field_target((string) ($row['target_field'] ?? ''));
+            if ($parts !== null && in_array($parts['schema_slug'], $slugs, true)) {
+                return true;
+            }
+        }
+
+        return false;
     }
 
     /**
@@ -1783,8 +2053,8 @@ class MdpSyncEngine
             $slug = is_string($entry['schema_slug'] ?? null) ? $entry['schema_slug'] : '';
             if ($slug === '' && isset($entry['$schema']) && is_string($entry['$schema'])) {
                 // Legacy shape: resolve the slug from the $schema URN
-                foreach ($id_map as $map_slug => $uuid) {
-                    if ($uuid !== '' && str_contains($entry['$schema'], $uuid)) {
+                foreach ($id_map as $map_slug => $schema_id) {
+                    if ($schema_id !== '' && str_contains($entry['$schema'], $schema_id)) {
                         $slug = $map_slug;
                         break;
                     }
@@ -1916,7 +2186,7 @@ class MdpSyncEngine
      */
     protected function record_sync_results(int $entry_id, array $results, array $log_context = []): void
     {
-        $status = $results['success'] ? self::STATUS_SUCCESS : self::STATUS_FAILED;
+        $status = $results['status'] ?? ($results['success'] ? self::STATUS_SUCCESS : self::STATUS_FAILED);
 
         if ($entry_id <= 0) {
             return;
@@ -1928,6 +2198,10 @@ class MdpSyncEngine
             'objects' => $results['objects'] ?? [],
             'timestamp' => current_time('mysql'),
         ];
+
+        if (!empty($results['dropped'])) {
+            $meta['dropped'] = $results['dropped'];
+        }
 
         gform_update_meta($entry_id, self::META_KEY, $meta);
 
@@ -1978,9 +2252,10 @@ class MdpSyncEngine
         }
 
         $level = match ($status) {
-            self::STATUS_FAILED  => 'error',
-            self::STATUS_SKIPPED => 'warning',
-            default              => 'info',
+            self::STATUS_FAILED          => 'error',
+            self::STATUS_PARTIAL_SUCCESS,
+            self::STATUS_SKIPPED         => 'warning',
+            default                      => 'info',
         };
 
         Wicket()->log()->{$level}($message, $context);
