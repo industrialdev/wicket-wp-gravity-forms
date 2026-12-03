@@ -5,6 +5,13 @@ This project adheres to [Semantic Versioning](https://semver.org/).
 
 <!-- new releases inserted below this line -->
 
+## [2.14.2] - 2026-12-03
+
+### Fixed
+- **mdp:** harden registry preference parsing edge cases
+- **mdp:** source preference discovery from the MDP registry
+
+
 ## [2.14.1] - 2026-12-02
 
 ### Fixed
