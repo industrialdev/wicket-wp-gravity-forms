@@ -254,13 +254,15 @@ class MdpSyncEngine
      *
      * @param string $entity_type 'person' or 'organization'.
      * @param array  $groups      List of {uuid, grouped} patches.
-     * @return array{success: bool, message: string, objects: array<string, bool>}
+     * @return array{success: bool, status: string, message: string, objects: array<string, bool>, dropped: list}
      */
     private function push_groups(string $entity_type, array $groups): array
     {
         $objects = [];
         $success = true;
         $failures = [];
+        $dropped = [];
+        $worst_status = self::STATUS_SUCCESS;
         $endpoint_prefix = $entity_type === 'organization' ? 'organizations' : 'people';
 
         foreach ($groups as $group) {
@@ -271,8 +273,18 @@ class MdpSyncEngine
                 $objects[$obj] = ($objects[$obj] ?? true) && $ok;
             }
 
+            $dropped = array_merge($dropped, (array) ($result['dropped'] ?? []));
+            $status = is_string($result['status'] ?? null) ? $result['status'] : self::STATUS_FAILED;
+
             if (empty($result['success'])) {
                 $success = false;
+                // Partial groups also fail clean success; only true
+                // failures demote the recorded status below partial.
+                if ($status !== self::STATUS_PARTIAL_SUCCESS) {
+                    $worst_status = self::STATUS_FAILED;
+                } elseif ($worst_status === self::STATUS_SUCCESS) {
+                    $worst_status = self::STATUS_PARTIAL_SUCCESS;
+                }
                 // Name each failed record: one entry can patch several UUIDs.
                 $failures[] = sprintf('%s/%s: %s', $endpoint_prefix, $uuid, (string) ($result['message'] ?? 'MDP sync failed'));
             }
@@ -280,7 +292,7 @@ class MdpSyncEngine
 
         $message = $success ? 'MDP sync successful' : implode(' | ', $failures);
 
-        return ['success' => $success, 'message' => mb_substr($message, 0, 2000), 'objects' => $objects];
+        return ['success' => $success, 'status' => $worst_status, 'message' => mb_substr($message, 0, 2000), 'objects' => $objects, 'dropped' => $dropped];
     }
 
     /**
