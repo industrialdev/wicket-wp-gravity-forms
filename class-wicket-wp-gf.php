@@ -2048,7 +2048,8 @@ class Wicket_Gf_Main
                 'refreshing' => __('Refreshing MDP data...', 'wicket-gf'),
                 'refreshDone' => __('MDP data refreshed.', 'wicket-gf'),
                 'refreshFailed' => __('Refresh failed. Try again shortly.', 'wicket-gf'),
-                'refreshApiFail' => __('The MDP did not answer. Old cached lists were cleared; try again shortly.', 'wicket-gf'),
+                'refreshApiFail' => __('The MDP did not answer. The lists shown here are unchanged; try again shortly.', 'wicket-gf'),
+                'refreshExpired' => __('Session expired. Reload the form editor, then refresh again.', 'wicket-gf'),
             ], JSON_HEX_TAG | JSON_HEX_AMP); ?>;
 
             // Field definitions sourced from PHP single source of truth (get_mdp_target_fields).
@@ -2627,23 +2628,30 @@ class Wicket_Gf_Main
                         $msg.addClass('is-error').text(wicketMdpI18n.refreshFailed);
                         return;
                     }
+                    if (response.data.failed) {
+                        // The MDP is down: the rebuilt lists are blank, so
+                        // swapping them would empty the editor and trip save
+                        // validation on every mapped field. Keep the current
+                        // globals; the server cache refills after the fail
+                        // marker expires.
+                        $msg.addClass('is-error').text(wicketMdpI18n.refreshApiFail);
+                        return;
+                    }
                     wicketMdpTargetObjects = response.data.targetObjects || {};
                     wicketMdpTargetFields  = response.data.targetFields || {};
                     wicketMdpTypeCompat    = response.data.typeCompat || {};
                     wicketRefreshMdpFieldSettings(GetSelectedField(), wicketGetCurrentFormObject());
-                    if (response.data.failed) {
-                        $msg.addClass('is-error').text(wicketMdpI18n.refreshApiFail);
-                    } else {
-                        $msg.text(wicketMdpI18n.refreshDone);
-                    }
-                }).fail(function(){
-                    $msg.addClass('is-error').text(wicketMdpI18n.refreshFailed);
+                    $msg.text(wicketMdpI18n.refreshDone);
+                }).fail(function(xhr){
+                    var message = (xhr && xhr.status === 403) ? wicketMdpI18n.refreshExpired : wicketMdpI18n.refreshFailed;
+                    $msg.addClass('is-error').text(message);
                 }).always(function(){
                     $btn.prop('disabled', false).text(label);
                 });
             });
 
             jQuery(document).on('gform_load_field_settings', function(event, field, form){
+                jQuery('#wicket_mdp_refresh_msg').removeClass('is-error').text('');
                 wicketSlugUI.load(rgar(field, 'wicket_field_slug') || '');
                 jQuery('#hide_label').prop('checked', Boolean(rgar(field, 'hide_label')));
                 jQuery('#wicket_enable_mdp_mapping').prop('checked', Boolean(rgar(field, 'wicket_enable_mdp_mapping')));
