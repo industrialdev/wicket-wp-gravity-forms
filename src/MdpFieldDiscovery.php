@@ -453,7 +453,8 @@ class MdpFieldDiscovery
 
         $fields = [];
         foreach ($this->getScalarSchemaProperties() as $prop) {
-            if ($resource_type !== '' && $prop['scope'] !== [] && !in_array($resource_type, $prop['scope'], true)) {
+            $scope = is_array($prop['scope'] ?? null) ? $prop['scope'] : [];
+            if ($resource_type !== '' && $scope !== [] && !in_array($resource_type, $scope, true)) {
                 continue;
             }
 
@@ -697,6 +698,12 @@ class MdpFieldDiscovery
                 if (is_string($owner) && $owner !== '' && is_string($type) && $type !== '') {
                     $scopes[$owner][$type] = true;
                 }
+            }
+
+            // A missing sideload silently unscopes every schema: without this
+            // marker the old cross-entity leak returns for a full cache cycle.
+            if (!isset($response['included'])) {
+                error_log('[Wicket GF MDP] json_schemas response had no included resources; entity scoping unavailable this cycle');
             }
 
             $fields = [];

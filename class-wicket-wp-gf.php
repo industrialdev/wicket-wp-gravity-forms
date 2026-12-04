@@ -2664,10 +2664,11 @@ class Wicket_Gf_Main
                         continue;
                     }
 
-                    // Rule 3: Target Object has no available fields (unsupported, or MDP API unreachable)
+                    // Rule 3: Target Object has no fields for this Entity Type
+                    // (unsupported object, or discovery returned nothing)
                     var availableFields = (wicketMdpTargetFields[formConfig.entityType] || {})[targetObject] || [];
                     if (availableFields.length === 0) {
-                        mdpErrors.push(displayName + ': <?php esc_html_e('The selected Target Object is not available right now (unsupported, or the MDP API is unreachable). Disable MDP mapping or choose a different Target Object.', 'wicket-gf'); ?>');
+                        mdpErrors.push(displayName + ': <?php esc_html_e('The selected Target Object has no available fields for this form\'s Entity Type (unsupported, or MDP discovery returned nothing). Disable MDP mapping or choose a different Target Object.', 'wicket-gf'); ?>');
                         continue;
                     }
 
