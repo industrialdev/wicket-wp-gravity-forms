@@ -293,6 +293,7 @@ class Wicket_Gf_Main
 
         // AJAX handler for field slug validation
         add_action('wp_ajax_wicket_gf_validate_field_slug', [$this, 'ajax_validate_field_slug']);
+        add_action('wp_ajax_wicket_gf_mdp_refresh_cache', [$this, 'ajax_refresh_mdp_cache']);
 
         // Register Wicket tab in GF global settings navigation
         add_filter('gform_settings_menu', [Admin::class, 'register_gf_settings_tab']);
@@ -1506,6 +1507,22 @@ class Wicket_Gf_Main
     }
 
     /**
+     * Editor payload for the MDP mapping dropdowns. The form-editor page
+     * load and the refresh endpoint must return the same shapes.
+     *
+     * @return array{targetObjects: array, targetFields: array, typeCompat: array, failed: bool}
+     */
+    protected function get_mdp_editor_payload(): array
+    {
+        return [
+            'targetObjects' => $this->get_mdp_target_object_choices(),
+            'targetFields' => $this->get_all_mdp_target_fields(),
+            'typeCompat' => $this->get_mdp_compat()->buildJsMatrix($this->get_mdp_discovery()),
+            'failed' => $this->get_mdp_discovery()->discoveryFailed(),
+        ];
+    }
+
+    /**
      * Register tooltips for custom field settings.
      *
      * @param array $tooltips
@@ -1925,6 +1942,37 @@ class Wicket_Gf_Main
                         font-size: 11px;
                         margin: 4px 0 0;
                     }
+                    .wicket-mdp-refresh-row {
+                        display: flex;
+                        align-items: center;
+                        gap: 8px;
+                        margin-top: 8px;
+                    }
+                    .wicket-mdp-refresh-msg {
+                        color: #00a32a;
+                        font-size: 12px;
+                    }
+                    .wicket-mdp-refresh-msg.is-error {
+                        color: #b32d2e;
+                    }
+
+                    /* GF 2.9 light editor collapses bare checkboxes to 1px;
+                       admin-hub CSS used to style this row. */
+                    .wicket_global_custom_settings_enable_mdp_mapping input[type="checkbox"] {
+                        appearance: auto;
+                        position: static;
+                        display: inline-block;
+                        width: 16px;
+                        height: 16px;
+                        vertical-align: middle;
+                        margin: 0 4px 0 0;
+                    }
+
+                    .wicket_global_custom_settings_enable_mdp_mapping > label.inline {
+                        display: inline-block;
+                        vertical-align: middle;
+                        font-weight: 600;
+                    }
                 </style>
                 <input type="checkbox" id="wicket_enable_mdp_mapping"
                     onclick="SetFieldProperty('wicket_enable_mdp_mapping', this.checked);"
@@ -1959,6 +2007,11 @@ class Wicket_Gf_Main
                             <option value=""><?php esc_html_e('- Select -', 'wicket-gf'); ?></option>
                         </select>
                     </div>
+                    <div class="wicket-mdp-refresh-row">
+                        <button type="button" id="wicket_mdp_refresh" class="button button-small"><?php esc_html_e('Refresh MDP data', 'wicket-gf'); ?></button>
+                        <span id="wicket_mdp_refresh_msg" class="wicket-mdp-refresh-msg" aria-live="polite"></span>
+                    </div>
+                    <p class="wicket-mdp-form-note"><?php esc_html_e('Refreshing clears the shared MDP cache and calls the MDP API directly. Use it only after MDP schema changes, not routinely.', 'wicket-gf'); ?></p>
                     <div id="wicket_mdp_type_warning_row" style="display:none;">
                         <span class="wicket-mdp-type-warning"></span>
                     </div>
@@ -1974,7 +2027,8 @@ class Wicket_Gf_Main
         // Action to inject supporting script to the form editor page to populate our custom settings
         ?>
         <script type='text/javascript'>
-            var wicketMdpTargetObjects = <?php echo json_encode($this->get_mdp_target_object_choices()); ?>;
+            <?php $mdp_editor_payload = $this->get_mdp_editor_payload(); ?>
+            var wicketMdpTargetObjects = <?php echo json_encode($mdp_editor_payload['targetObjects']); ?>;
 
             // String literals for plain-text sinks (.text(), window.confirm):
             // raw __() + JSON encoding keeps quotes and ampersands readable.
@@ -1991,14 +2045,18 @@ class Wicket_Gf_Main
                 'person' => __('Person', 'wicket-gf'),
                 'organization' => __('Organization', 'wicket-gf'),
                 'none' => __('None', 'wicket-gf'),
+                'refreshing' => __('Refreshing MDP data...', 'wicket-gf'),
+                'refreshDone' => __('MDP data refreshed.', 'wicket-gf'),
+                'refreshFailed' => __('Refresh failed. Try again shortly.', 'wicket-gf'),
+                'refreshApiFail' => __('The MDP did not answer. Old cached lists were cleared; try again shortly.', 'wicket-gf'),
             ], JSON_HEX_TAG | JSON_HEX_AMP); ?>;
 
             // Field definitions sourced from PHP single source of truth (get_mdp_target_fields).
             // Task 2.1 will replace additional_info/preferences with dynamic discovery.
-            var wicketMdpTargetFields = <?php echo json_encode($this->get_all_mdp_target_fields()); ?>;
+            var wicketMdpTargetFields = <?php echo json_encode($mdp_editor_payload['targetFields']); ?>;
 
             // Type compatibility matrix: GF field type → array of incompatible target field values.
-            var wicketMdpTypeCompat = <?php echo json_encode($this->get_mdp_compat()->buildJsMatrix($this->get_mdp_discovery())); ?>;
+            var wicketMdpTypeCompat = <?php echo json_encode($mdp_editor_payload['typeCompat']); ?>;
 
             // Field Slug Configuration
             <?php
@@ -2023,6 +2081,11 @@ class Wicket_Gf_Main
                 nonce: '<?php echo wp_create_nonce('wicket_gf_field_slug'); ?>',
                 formId: <?php echo $editor_form_id; ?>,
                 formSlug: <?php echo json_encode($editor_form_slug); ?>
+            };
+
+            var wicketMdpRefreshConfig = {
+                ajaxUrl: '<?php echo esc_url(admin_url('admin-ajax.php')); ?>',
+                nonce: '<?php echo wp_create_nonce('wicket_gf_mdp_refresh'); ?>'
             };
 
             var wicketSlugUI = {
@@ -2540,6 +2603,45 @@ class Wicket_Gf_Main
                     wicketMdpToggle($warningRow, false);
                 }
             }
+
+            /**
+             * Refresh button: flush the shared discovery cache server-side,
+             * swap the injected data structures, re-render the current
+             * field's dropdowns. A page reload would discard unsaved edits.
+             * Direct binding: ancestors inside the settings panel stop click
+             * propagation, so document-level delegation never fires.
+             */
+            jQuery('#wicket_mdp_refresh').on('click', function(){
+                var $btn = jQuery(this);
+                var $msg = jQuery('#wicket_mdp_refresh_msg');
+                var label = $btn.text();
+
+                $btn.prop('disabled', true).text(wicketMdpI18n.refreshing);
+                $msg.removeClass('is-error').text('');
+
+                jQuery.post(wicketMdpRefreshConfig.ajaxUrl, {
+                    action: 'wicket_gf_mdp_refresh_cache',
+                    nonce: wicketMdpRefreshConfig.nonce
+                }, null, 'json').done(function(response){
+                    if (!response || !response.success || !response.data) {
+                        $msg.addClass('is-error').text(wicketMdpI18n.refreshFailed);
+                        return;
+                    }
+                    wicketMdpTargetObjects = response.data.targetObjects || {};
+                    wicketMdpTargetFields  = response.data.targetFields || {};
+                    wicketMdpTypeCompat    = response.data.typeCompat || {};
+                    wicketRefreshMdpFieldSettings(GetSelectedField(), wicketGetCurrentFormObject());
+                    if (response.data.failed) {
+                        $msg.addClass('is-error').text(wicketMdpI18n.refreshApiFail);
+                    } else {
+                        $msg.text(wicketMdpI18n.refreshDone);
+                    }
+                }).fail(function(){
+                    $msg.addClass('is-error').text(wicketMdpI18n.refreshFailed);
+                }).always(function(){
+                    $btn.prop('disabled', false).text(label);
+                });
+            });
 
             jQuery(document).on('gform_load_field_settings', function(event, field, form){
                 wicketSlugUI.load(rgar(field, 'wicket_field_slug') || '');
@@ -3195,6 +3297,25 @@ class Wicket_Gf_Main
         }
 
         wp_send_json_success(['valid' => true, 'slug' => $slug]);
+    }
+
+    /**
+     * AJAX handler: flush the MDP discovery cache and return the fresh
+     * editor payload so the mapping dropdowns rebuild without a page
+     * reload (unsaved editor state survives).
+     */
+    public function ajax_refresh_mdp_cache(): void
+    {
+        check_ajax_referer('wicket_gf_mdp_refresh', 'nonce');
+
+        if (!self::current_user_can_edit_forms()) {
+            wp_send_json_error(['message' => __('Permission denied.', 'wicket-gf')]);
+
+            return;
+        }
+
+        $this->get_mdp_discovery()->refreshCache();
+        wp_send_json_success($this->get_mdp_editor_payload());
     }
 
     /**
