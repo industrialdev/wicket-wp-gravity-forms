@@ -1281,8 +1281,10 @@ class Wicket_Gf_Main
                 ? (string) $field->wicket_mdp_target_object
                 : '';
 
-            // Get available target fields for this object
-            $available_fields = $this->get_mdp_target_field_values($target_object);
+            // Get available target fields for this object, scoped to the
+            // form's entity so validation matches the editor list exactly
+            // (WWID-3020).
+            $available_fields = $this->get_mdp_target_field_values($target_object, $entity_type);
 
             // Deterministic invalidity only: a target object that does not
             // belong to the form's entity type would write person attributes
@@ -1437,9 +1439,13 @@ class Wicket_Gf_Main
         return $this->mdp_compat;
     }
 
-    protected function get_mdp_target_field_values($target_object)
+    /**
+     * @param string $target_object The target object key.
+     * @param string $entity_type   'person' or 'organization'; '' gives entity-neutral lists.
+     */
+    protected function get_mdp_target_field_values($target_object, $entity_type = '')
     {
-        return $this->get_mdp_discovery()->getTargetFieldValues($target_object);
+        return $this->get_mdp_discovery()->getTargetFieldValues($target_object, $entity_type);
     }
 
     /**
@@ -2658,10 +2664,11 @@ class Wicket_Gf_Main
                         continue;
                     }
 
-                    // Rule 3: Target Object has no available fields (unsupported, or MDP API unreachable)
+                    // Rule 3: Target Object has no fields for this Entity Type
+                    // (unsupported object, or discovery returned nothing)
                     var availableFields = (wicketMdpTargetFields[formConfig.entityType] || {})[targetObject] || [];
                     if (availableFields.length === 0) {
-                        mdpErrors.push(displayName + ': <?php esc_html_e('The selected Target Object is not available right now (unsupported, or the MDP API is unreachable). Disable MDP mapping or choose a different Target Object.', 'wicket-gf'); ?>');
+                        mdpErrors.push(displayName + ': <?php esc_html_e('The selected Target Object has no available fields for this form\'s Entity Type (unsupported, or MDP discovery returned nothing). Disable MDP mapping or choose a different Target Object.', 'wicket-gf'); ?>');
                         continue;
                     }
 

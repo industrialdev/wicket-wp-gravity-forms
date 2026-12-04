@@ -24,18 +24,26 @@ class MdpFieldDiscovery
     /**
      * Transient key for caching json_schemas discovery results.
      *
-     * Bumped to v5 in WWID-3024: rows gained required_when and properties
-     * declared only inside dependencies / root combinators join the target
-     * list. A stale v4 cache would hide the new dropdown targets for 12h
-     * and keep the form-save sanitizer stripping hand-mapped conditional
-     * siblings.
+     * Bumped to v6 in WWID-3020: rows gained `scope`, the resource types
+     * the schema is bound to via json_schema_resources. A stale v5 cache
+     * would keep unscoped rows serving every schema to both entity
+     * dropdowns for 12h.
+     *
+     * v5: rows gained required_when and properties declared only inside
+     * dependencies / root combinators join the target list (WWID-3024).
      *
      * v4: payload gained array-typed targets (WWID-2980).
      * v3: payload is ['properties' => rows, 'ids' => [slug => uuid]]
      * (see discoverSchemaFields()). Versioned so stale transients
      * are never read with the new shape.
      */
-    private const CACHE_KEY_SCHEMAS = 'wicket_gf_mdp_schemas_v5';
+    private const CACHE_KEY_SCHEMAS = 'wicket_gf_mdp_schemas_v6';
+
+    /**
+     * Entity key to the MDP resource type a schema is bound to through
+     * json_schema_resources (JsonSchemaResource::RESOURCE_TYPE_MAPPING).
+     */
+    private const ENTITY_RESOURCE_TYPES = ['person' => 'people', 'organization' => 'organizations'];
 
     /**
      * Transient key for caching org type choices.
@@ -94,7 +102,8 @@ class MdpFieldDiscovery
      * Get all target fields grouped by entity type, then target object.
      *
      * The form editor consumes the per-entity shape; contact lists differ
-     * per entity only in default order.
+     * per entity only in default order, and additional-info lists are
+     * scoped to the entity's schemas (WWID-3020).
      *
      * @return array<string, array<string, array<array{value: string, label: string}>>>
      */
@@ -125,7 +134,7 @@ class MdpFieldDiscovery
      * Get target fields for a specific target object.
      *
      * @param string $target_object The target object key.
-     * @param string $entity_type   'person' or 'organization'; '' gives entity-neutral contact lists.
+     * @param string $entity_type   'person' or 'organization'; '' gives entity-neutral lists. Contact lists reorder per entity; additional-info lists scope per entity.
      * @return array<array{value: string, label: string}>
      */
     public function getTargetFields(string $target_object, string $entity_type = ''): array
@@ -133,8 +142,8 @@ class MdpFieldDiscovery
         return match ($target_object) {
             'person_profile'      => $this->getPersonProfileFields(),
             'org_profile'         => $this->getOrgProfileFields(),
-            'additional_info'     => $this->getAdditionalInfoFields(),
-            'org_additional_info' => $this->getAdditionalInfoFields(),
+            'additional_info'     => $this->getAdditionalInfoFields($entity_type),
+            'org_additional_info' => $this->getAdditionalInfoFields($entity_type),
             'preferences'         => $this->getPreferencesFields(),
             'addresses', 'phones', 'emails', 'web_addresses' => $this->getContactFields($target_object, $entity_type),
             default               => [],
@@ -430,12 +439,25 @@ class MdpFieldDiscovery
      * format `data_field.<schema_key>.<property_name>`.
      * Results are cached as a transient for CACHE_TTL seconds.
      *
+     * Entity scoping (WWID-3020): a schema applies to an entity only when
+     * it is bound to that resource via json_schema_resources. Schemas with
+     * no binding predate the scoping data, so they stay offered to both
+     * entities rather than blanking legacy tenants' dropdowns.
+     *
+     * @param string $entity_type 'person' or 'organization'; '' keeps every schema.
      * @return array<array{value: string, label: string}>
      */
-    public function getAdditionalInfoFields(): array
+    public function getAdditionalInfoFields(string $entity_type = ''): array
     {
+        $resource_type = self::ENTITY_RESOURCE_TYPES[$entity_type] ?? '';
+
         $fields = [];
         foreach ($this->getScalarSchemaProperties() as $prop) {
+            $scope = is_array($prop['scope'] ?? null) ? $prop['scope'] : [];
+            if ($resource_type !== '' && $scope !== [] && !in_array($resource_type, $scope, true)) {
+                continue;
+            }
+
             $label = $prop['label'];
 
             // Composed at read time, never baked into the cached label:
@@ -493,7 +515,7 @@ class MdpFieldDiscovery
     /**
      * Scalar properties across all JSON Schemas (cached raw discovery).
      *
-     * @return array<int, array{value: string, label: string, type: string, required_when: array{trigger: string, value: mixed, trigger_label: string}|null}>
+     * @return array<int, array{value: string, label: string, type: string, required_when: array{trigger: string, value: mixed, trigger_label: string}|null, scope: array<int, string>}>
      */
     protected function getScalarSchemaProperties(): array
     {
@@ -532,7 +554,7 @@ class MdpFieldDiscovery
     /**
      * Cached discovery payload: scalar properties + slug-to-UUID map.
      *
-     * @return array{properties: array<int, array{value: string, label: string, type: string}>, ids: array<string, string>}
+     * @return array{properties: array<int, array{value: string, label: string, type: string, required_when: array{trigger: string, value: mixed, trigger_label: string}|null, scope: array<int, string>}>, ids: array<string, string>}
      */
     protected function getSchemaDiscoveryPayload(): array
     {
@@ -625,17 +647,21 @@ class MdpFieldDiscovery
     /**
      * Discover scalar properties from the JSON Schemas API endpoint.
      *
-     * Fetches GET /json_schemas and walks each schema's root `properties`
-     * plus conditionally declared siblings (WWID-3024): properties the
-     * schema only defines inside `dependencies` or a root set combinator
-     * stay invisible to a top-level walk, so tenants cannot map the very
-     * fields their own schema makes conditionally required.
+     * Fetches GET /json_schemas (with json_schema_resources sideloaded)
+     * and walks each schema's root `properties` plus conditionally
+     * declared siblings (WWID-3024): properties the schema only defines
+     * inside `dependencies` or a root set combinator stay invisible to a
+     * top-level walk, so tenants cannot map the very fields their own
+     * schema makes conditionally required.
      * Only scalar-typed properties are exposed (string, number, integer,
      * boolean, or an enum with a scalar type). Array/object properties
      * (repeaters) need structural values a single GF field cannot supply
      * and are skipped.
      *
-     * @return array{properties: array<int, array{value: string, label: string, type: string, required_when: array{trigger: string, value: mixed, trigger_label: string}|null}>, ids: array<string, string>, failed: bool}
+     * Each row carries `scope`: the resource types the schema is bound
+     * to via json_schema_resources (WWID-3020); empty when unbound.
+     *
+     * @return array{properties: array<int, array{value: string, label: string, type: string, required_when: array{trigger: string, value: mixed, trigger_label: string}|null, scope: array<int, string>}>, ids: array<string, string>, failed: bool}
      */
     protected function discoverSchemaFields(): array
     {
@@ -649,7 +675,7 @@ class MdpFieldDiscovery
                 return ['properties' => [], 'ids' => [], 'failed' => true];
             }
 
-            $response = $client->get('json_schemas');
+            $response = $client->get('json_schemas?include=json_schema_resources');
             $schemas = $response['data'] ?? [];
 
             if (empty($schemas) || !is_array($schemas)) {
@@ -657,6 +683,27 @@ class MdpFieldDiscovery
                 // a tenant with zero schemas is not a real state, and treating
                 // it as empty would let the sanitizer wipe saved mappings.
                 return ['properties' => [], 'ids' => [], 'failed' => true];
+            }
+
+            // Entity scoping (WWID-3020): schema UUID => resource types from
+            // the sideloaded json_schema_resources, same walk as the base
+            // plugin's SchemaInspector. Rows without a binding leave no entry.
+            $scopes = [];
+            foreach (is_array($response['included'] ?? null) ? $response['included'] : [] as $record) {
+                if (!is_array($record) || ($record['type'] ?? '') !== 'json_schema_resources') {
+                    continue;
+                }
+                $owner = $record['relationships']['json_schema']['data']['id'] ?? null;
+                $type = $record['attributes']['resource_type'] ?? null;
+                if (is_string($owner) && $owner !== '' && is_string($type) && $type !== '') {
+                    $scopes[$owner][$type] = true;
+                }
+            }
+
+            // A missing sideload silently unscopes every schema: without this
+            // marker the old cross-entity leak returns for a full cache cycle.
+            if (!isset($response['included'])) {
+                error_log('[Wicket GF MDP] json_schemas response had no included resources; entity scoping unavailable this cycle');
             }
 
             $fields = [];
@@ -696,6 +743,8 @@ class MdpFieldDiscovery
                     is_array($uiSchema) ? $uiSchema : []
                 );
 
+                $scope = array_keys($scopes[$schema_id] ?? []);
+
                 $seen = [];
                 foreach ($properties as $prop_name => $definition) {
                     if (!is_array($definition)) {
@@ -717,6 +766,7 @@ class MdpFieldDiscovery
                         'label' => sanitize_text_field($schemaLabel) . ': ' . sanitize_text_field($propLabel),
                         'type'  => $type,
                         'required_when' => $conditional_hints[(string) $prop_name] ?? null,
+                        'scope' => $scope,
                     ];
                 }
 
@@ -743,6 +793,7 @@ class MdpFieldDiscovery
                         'label' => sanitize_text_field($schemaLabel) . ': ' . sanitize_text_field($propLabel),
                         'type'  => $type,
                         'required_when' => $required_when,
+                        'scope' => $scope,
                     ];
                 }
             }
