@@ -2616,7 +2616,7 @@ class Wicket_Gf_Main
                         continue;
                     }
 
-                    var fieldLabel = rgar(field, 'label') || '<?php esc_html_e('Unknown field', 'wicket-gf'); ?>';
+                    var fieldLabel = rgar(field, 'label') || '<?php echo esc_js( __( 'Unknown field', 'wicket-gf' ) ); ?>';
                     var fieldAdminLabel = rgar(field, 'adminLabel') || '';
                     var displayName = fieldAdminLabel || fieldLabel;
                     var targetObject = rgar(field, 'wicket_mdp_target_object') || '';
@@ -2628,7 +2628,7 @@ class Wicket_Gf_Main
                     // forms (WWID-3027).
                     var fieldUuidSource = rgar(field, 'wicket_mdp_uuid_source_field') || '';
                     if (!fieldUuidSource) {
-                        mdpErrors.push(displayName + ': <?php esc_html_e('Select a UUID field to enable MDP mapping.', 'wicket-gf'); ?>');
+                        mdpErrors.push(displayName + ': <?php echo esc_js( __( 'Select a UUID field to enable MDP mapping.', 'wicket-gf' ) ); ?>');
                         continue;
                     }
 
@@ -2636,7 +2636,7 @@ class Wicket_Gf_Main
                     // field would be stripped on save, leaving the mapping
                     // unusable. Block the save until it is re-selected.
                     if (!form.fields.some(function(f) { return String(f.id) === String(fieldUuidSource); })) {
-                        mdpErrors.push(displayName + ': <?php esc_html_e('The selected UUID Source Field no longer exists. Re-select it or disable MDP mapping.', 'wicket-gf'); ?>');
+                        mdpErrors.push(displayName + ': <?php echo esc_js( __( 'The selected UUID Source Field no longer exists. Re-select it or disable MDP mapping.', 'wicket-gf' ) ); ?>');
                         continue;
                     }
 
@@ -2644,7 +2644,7 @@ class Wicket_Gf_Main
                     // allowed list is empty and every kept mapping would be
                     // misread as an entity mismatch.
                     if (!formConfig.entityType) {
-                        mdpErrors.push(displayName + ': <?php esc_html_e('Select an Entity Type in the MDP Mapping section to enable mapping.', 'wicket-gf'); ?>');
+                        mdpErrors.push(displayName + ': <?php echo esc_js( __( 'Select an Entity Type in the MDP Mapping section to enable mapping.', 'wicket-gf' ) ); ?>');
                         continue;
                     }
 
@@ -2654,13 +2654,13 @@ class Wicket_Gf_Main
                     var allowedObjects = wicketMdpTargetObjects[formConfig.entityType] || [];
                     var objectAllowed = allowedObjects.some(function(choice) { return choice.value === targetObject; });
                     if (targetObject && !objectAllowed) {
-                        mdpErrors.push(displayName + ': <?php esc_html_e('The selected Target Object does not belong to the form Entity Type. Re-select the Target Object or disable MDP mapping.', 'wicket-gf'); ?>');
+                        mdpErrors.push(displayName + ': <?php echo esc_js( __( 'The selected Target Object does not belong to the form Entity Type. Re-select the Target Object or disable MDP mapping.', 'wicket-gf' ) ); ?>');
                         continue;
                     }
 
                     // Rule 2: MDP enabled but no Target Object selected
                     if (!targetObject) {
-                        mdpErrors.push(displayName + ': <?php esc_html_e('Select a Target Object or disable MDP mapping.', 'wicket-gf'); ?>');
+                        mdpErrors.push(displayName + ': <?php echo esc_js( __( 'Select a Target Object or disable MDP mapping.', 'wicket-gf' ) ); ?>');
                         continue;
                     }
 
@@ -2668,13 +2668,13 @@ class Wicket_Gf_Main
                     // (unsupported object, or discovery returned nothing)
                     var availableFields = (wicketMdpTargetFields[formConfig.entityType] || {})[targetObject] || [];
                     if (availableFields.length === 0) {
-                        mdpErrors.push(displayName + ': <?php esc_html_e('The selected Target Object has no available fields for this form\'s Entity Type (unsupported, or MDP discovery returned nothing). Disable MDP mapping or choose a different Target Object.', 'wicket-gf'); ?>');
+                        mdpErrors.push(displayName + ': <?php echo esc_js( __( 'The selected Target Object has no available fields for this form\'s Entity Type (unsupported, or MDP discovery returned nothing). Disable MDP mapping or choose a different Target Object.', 'wicket-gf' ) ); ?>');
                         continue;
                     }
 
                     // Rule 4: Target Object selected but no Target Field
                     if (targetObject && !targetField) {
-                        mdpErrors.push(displayName + ': <?php esc_html_e('Select a Target Field or disable MDP mapping.', 'wicket-gf'); ?>');
+                        mdpErrors.push(displayName + ': <?php echo esc_js( __( 'Select a Target Field or disable MDP mapping.', 'wicket-gf' ) ); ?>');
                         continue;
                     }
 
@@ -2688,13 +2688,13 @@ class Wicket_Gf_Main
                             }
                         }
                         if (!fieldFound) {
-                            mdpErrors.push(displayName + ': <?php esc_html_e('The selected Target Field is not valid for the chosen Target Object. Please re-select.', 'wicket-gf'); ?>');
+                            mdpErrors.push(displayName + ': <?php echo esc_js( __( 'The selected Target Field is not valid for the chosen Target Object. Please re-select.', 'wicket-gf' ) ); ?>');
                         }
                     }
                 }
 
                 if (mdpErrors.length > 0) {
-                    var mdpMessage = '<?php esc_html_e('MDP Mapping Errors:', 'wicket-gf'); ?>\n\n' + mdpErrors.join('\n');
+                    var mdpMessage = '<?php echo esc_js( __( 'MDP Mapping Errors:', 'wicket-gf' ) ); ?>\n\n' + mdpErrors.join('\n');
                     error = error ? error + '\n\n' + mdpMessage : mdpMessage;
                 }
 
