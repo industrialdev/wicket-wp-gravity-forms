@@ -5,6 +5,20 @@ This project adheres to [Semantic Versioning](https://semver.org/).
 
 <!-- new releases inserted below this line -->
 
+## [2.14.3] - 2026-12-09
+
+### Added
+- **mdp:** expose schema enum constraints for pre-push validation (WWID-3029)
+
+### Fixed
+- **mdp:** retry data-fields-only records, partial logs UI (WWID-3029)
+- **mdp:** label the partial sync badge PARTIAL instead of the raw status key (WWID-3029)
+- **mdp:** render partial status and dropped fields in the entry meta box (WWID-3029)
+- **mdp:** report isolation entry failures and scope the retry pass (WWID-3029)
+- **mdp:** forward partial status and dropped list through push_groups (WWID-3029)
+- **mdp:** isolate schema-attributed sync failures and validate pre-push (WWID-3029)
+
+
 ## [2.14.2] - 2026-12-03
 
 ### Fixed
