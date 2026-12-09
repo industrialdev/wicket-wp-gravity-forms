@@ -1409,12 +1409,15 @@ class MdpSyncEngine
 
         $retry_payload = $payload;
         unset($retry_payload['data']['attributes']['data_fields']);
-        if (empty($retry_payload['data']['attributes'])) {
-            return false;
-        }
 
         try {
-            $client->patch($endpoint, ['json' => $retry_payload]);
+            // A form that maps nothing but Additional Info has no record-level
+            // attributes left after stripping data_fields; the per-entry pass
+            // below is its only retry, so an empty attributes set must not
+            // terminate the isolation attempt.
+            if (!empty($retry_payload['data']['attributes'])) {
+                $client->patch($endpoint, ['json' => $retry_payload]);
+            }
             foreach (array_keys($profile_groups) as $obj) {
                 $objects[$obj] = !in_array($obj, $dropped_objects, true)
                     && !$this->object_targets_slug($obj, $profile_groups, $failed_slugs);
