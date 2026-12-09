@@ -1513,6 +1513,7 @@ class Wicket_Gf_Main
         $tooltips['live_update_schema_slug_setting'] = __('Select the schema or data category to bind from the chosen data source.', 'wicket-gf');
         $tooltips['live_update_value_key_setting'] = __('Choose the specific field/property to bind from the selected schema.', 'wicket-gf');
         $tooltips['api_service_selector_setting'] = __('Choose the service whose identity value is read (e.g. a Bar ID service). Needed when the client uses more than one service identity type.', 'wicket-gf');
+        $tooltips['mdp_uuid_source_setting'] = __('The selected field must hold a Wicket person or organization UUID when the form is submitted. Sync fails the entry when it holds anything else.', 'wicket-gf');
 
         return $tooltips;
     }
@@ -1936,10 +1937,11 @@ class Wicket_Gf_Main
                     </div>
                     <p class="wicket-mdp-form-note"><?php esc_html_e('One entity per form: this applies to every mapped field.', 'wicket-gf'); ?></p>
                     <div class="wicket-mdp-config-row">
-                        <label for="wicket_mdp_uuid_source_field"><?php esc_html_e('UUID Source Field', 'wicket-gf'); ?></label>
+                        <label for="wicket_mdp_uuid_source_field"><?php esc_html_e('UUID Source Field', 'wicket-gf'); ?> <?php gform_tooltip('mdp_uuid_source_setting'); ?></label>
                         <select id="wicket_mdp_uuid_source_field" onchange="SetFieldProperty('wicket_mdp_uuid_source_field', this.value);">
                             <option value=""><?php esc_html_e('- Select -', 'wicket-gf'); ?></option>
                         </select>
+                        <p class="wicket-mdp-form-note"><?php esc_html_e('Must hold a Wicket person or organization UUID at submit.', 'wicket-gf'); ?></p>
                     </div>
                     <div class="wicket-mdp-config-row">
                         <label for="wicket_mdp_target_object"><?php esc_html_e('Target Object', 'wicket-gf'); ?></label>

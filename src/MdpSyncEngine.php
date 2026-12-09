@@ -825,9 +825,9 @@ class MdpSyncEngine
      * Group mapped values per resolved UUID, or fail the entry.
      *
      * Fields sharing one UUID source (or carrying the same value) merge into
-     * a single group and patch. All-or-nothing: mappings with an unresolvable
-     * or unconfigured source produce an error message instead of groups, so
-     * no partial write can reach the API.
+     * a single group and patch. All-or-nothing: mappings with an unresolvable,
+     * unconfigured, or non-UUID source produce an error message instead of
+     * groups, so no partial write can reach the API.
      *
      * @param array $mapped_values Collected mapped values.
      * @return array{error: string|null, groups: array<int, array{uuid: string, grouped: array}>}
@@ -843,11 +843,31 @@ class MdpSyncEngine
 
         unset($grouped['']);
 
+        // wp_is_uuid()'s regex is case-sensitive; UUIDs are case-insensitive,
+        // so validate a lowercased copy and keep the value as submitted.
         $groups = [];
+        $invalid_sources = [];
         foreach ($grouped as $uuid => $items) {
+            if (!wp_is_uuid(strtolower($uuid))) {
+                foreach ($items as $item) {
+                    $invalid_sources[] = (string) ($item['uuid_source_field'] ?? '?');
+                }
+                continue;
+            }
+
             $groups[] = [
                 'uuid' => (string) $uuid,
                 'grouped' => $this->group_by_target_object($items),
+            ];
+        }
+
+        if ($invalid_sources !== []) {
+            return [
+                'error' => sprintf(
+                    'Could not resolve entity UUID: source field %s did not contain a UUID',
+                    implode(', ', array_values(array_unique($invalid_sources)))
+                ),
+                'groups' => [],
             ];
         }
 
