@@ -86,10 +86,11 @@ class MdpSyncLogsPage
         $pages = (int) \ceil($total / self::PER_PAGE);
 
         $status_colors = [
-            'success' => '#2ea043',
-            'failed'  => '#d63638',
-            'pending' => '#dba617',
-            'skipped' => '#6c757d',
+            'success'         => '#2ea043',
+            'partial_success' => '#dba617',
+            'failed'          => '#d63638',
+            'pending'         => '#dba617',
+            'skipped'         => '#6c757d',
         ];
 
         ?>
@@ -102,7 +103,7 @@ class MdpSyncLogsPage
 
         <select name="filter_status" style="vertical-align:middle;">
             <option value=""><?php \esc_html_e('All Statuses', 'wicket-gf'); ?></option>
-            <?php foreach (['success', 'failed', 'pending', 'skipped'] as $s): ?>
+            <?php foreach (['success', 'partial_success', 'failed', 'pending', 'skipped'] as $s): ?>
                 <option value="<?php echo \esc_attr($s); ?>" <?php \selected($filter_status, $s); ?>>
                     <?php echo \esc_html(\ucfirst($s)); ?>
                 </option>
@@ -163,10 +164,11 @@ class MdpSyncLogsPage
                 <td>
                     <?php
                     $color = $status_colors[$log->status] ?? '#6c757d';
+                $label = $log->status === 'partial_success' ? 'PARTIAL' : strtoupper($log->status);
                 \printf(
                     '<span style="display:inline-block;padding:1px 6px;border-radius:3px;color:#fff;background:%s;font-size:11px;font-weight:600;">%s</span>',
                     \esc_attr($color),
-                    \esc_html(\strtoupper($log->status))
+                    \esc_html($label)
                 );
                 ?>
                 </td>

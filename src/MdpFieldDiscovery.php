@@ -513,6 +513,46 @@ class MdpFieldDiscovery
     }
 
     /**
+     * Constraints the sync engine's pre-push validator checks: scalar type
+     * always, enum membership when the schema declares one. Rows cached by
+     * an older discovery shape carry no enum key and stay unconstrained;
+     * unknown schema or property rows are absent, which the validator
+     * treats as send-unchanged.
+     *
+     * @return array<string, array<string, array{type: string, enum?: list<int|string|bool>}>> schema slug => property => constraints
+     */
+    public function getPropertyConstraints(): array
+    {
+        $map = [];
+        foreach ($this->getScalarSchemaProperties() as $prop) {
+            $value = is_string($prop['value'] ?? null) ? $prop['value'] : '';
+            if (!str_starts_with($value, 'data_field.')) {
+                continue;
+            }
+
+            $rest = substr($value, strlen('data_field.'));
+            $dot = strpos($rest, '.');
+            if ($dot === false || $dot === 0) {
+                continue;
+            }
+
+            $slug = substr($rest, 0, $dot);
+            $property = substr($rest, $dot + 1);
+            if ($slug === '' || $property === '') {
+                continue;
+            }
+
+            $constraints = ['type' => (string) ($prop['type'] ?? '')];
+            if (is_array($prop['enum'] ?? null) && $prop['enum'] !== []) {
+                $constraints['enum'] = $prop['enum'];
+            }
+            $map[$slug][$property] = $constraints;
+        }
+
+        return $map;
+    }
+
+    /**
      * Scalar properties across all JSON Schemas (cached raw discovery).
      *
      * @return array<int, array{value: string, label: string, type: string, required_when: array{trigger: string, value: mixed, trigger_label: string}|null, scope: array<int, string>}>
@@ -791,6 +831,7 @@ class MdpFieldDiscovery
                         'type'  => $type,
                         'required_when' => $conditional_hints[(string) $prop_name] ?? null,
                         'scope' => $scope,
+                        'enum' => $this->property_enum($definition),
                     ];
                 }
 
@@ -818,6 +859,7 @@ class MdpFieldDiscovery
                         'type'  => $type,
                         'required_when' => $required_when,
                         'scope' => $scope,
+                        'enum' => $this->property_enum($definition),
                     ];
                 }
             }
@@ -826,6 +868,32 @@ class MdpFieldDiscovery
         } catch (\Throwable $e) {
             return ['properties' => [], 'ids' => [], 'failed' => true];
         }
+    }
+
+    /**
+     * Enum values a property declares, or null when unconstrained.
+     *
+     * Non-scalar members drop: the pre-push validator compares submitted
+     * scalars strictly, and a schema enum of objects has no member a GF
+     * field can submit.
+     *
+     * @return list<int|string>|null
+     */
+    private function property_enum(array $definition): ?array
+    {
+        $enum = $definition['enum'] ?? null;
+        if (!is_array($enum) || $enum === []) {
+            return null;
+        }
+
+        $values = [];
+        foreach ($enum as $entry) {
+            if (is_scalar($entry)) {
+                $values[] = $entry;
+            }
+        }
+
+        return $values === [] ? null : $values;
     }
 
     /**
