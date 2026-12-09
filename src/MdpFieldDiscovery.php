@@ -634,14 +634,38 @@ class MdpFieldDiscovery
 
     /**
      * Force-refresh all cached discovery results.
+     *
+     * Fetch-first: every family is fetched before any transient changes.
+     * Deleting the valid cache first would turn an outage during refresh
+     * into a lost cache plus a fail marker, degrading live sync type
+     * casting until the API recovers; the state cache-first discovery
+     * exists to prevent (WWID-3020 review). On failure nothing is
+     * touched and no marker is set: cache-first consumers never consult
+     * the fail flags while a valid cache exists.
+     *
+     * @return bool True when fresh data was written for all families.
      */
-    public function refreshCache(): void
+    public function refreshCache(): bool
     {
-        delete_transient(self::CACHE_KEY_SCHEMAS);
-        delete_transient(self::CACHE_KEY_PREFS);
-        delete_transient(self::CACHE_KEY_ORG_TYPES);
+        $schemas = $this->discoverSchemaFields();
+        $org_types = $this->discoverOrgTypes();
+        $prefs = $this->discoverPreferenceFields();
+
+        if ($schemas['failed'] || $schemas['properties'] === []
+            || $org_types === [] || $prefs === []
+        ) {
+            return false;
+        }
+
+        $ttl = (int) apply_filters('wicket_gf_mdp_discovery_cache_ttl', self::CACHE_TTL_DEFAULT);
+        set_transient(self::CACHE_KEY_SCHEMAS, $schemas, $ttl);
+        set_transient(self::CACHE_KEY_PREFS, $prefs, $ttl);
+        set_transient(self::CACHE_KEY_ORG_TYPES, $org_types, $ttl);
         delete_transient(self::CACHE_KEY_ORG_TYPES_FAIL);
         delete_transient(self::CACHE_KEY_API_FAIL);
+        $this->discovery_failed = false;
+
+        return true;
     }
 
     /**

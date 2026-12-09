@@ -3322,8 +3322,16 @@ class Wicket_Gf_Main
             return;
         }
 
-        $this->get_mdp_discovery()->refreshCache();
-        wp_send_json_success($this->get_mdp_editor_payload());
+        $refreshed = $this->get_mdp_discovery()->refreshCache();
+        $payload = $this->get_mdp_editor_payload();
+
+        // Fetch-first refresh leaves the valid cache on failure; flag it so
+        // the JS keeps current lists instead of tripping save validation.
+        if (!$refreshed) {
+            $payload['failed'] = true;
+        }
+
+        wp_send_json_success($payload);
     }
 
     /**
