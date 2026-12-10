@@ -1583,11 +1583,11 @@ class ApiDataBind extends \GF_Field
                                 var reason = (response.data && typeof response.data === 'string') ? response.data : '';
                                 var failFormat = <?php
                                     // translators: %s: reason the server returned for the failure.
-                                    echo wp_json_encode( __( 'Failed to load services: %s', 'wicket-gf' ) );
-                                ?>;
+                                    echo wp_json_encode(__('Failed to load services: %s', 'wicket-gf'));
+            ?>;
                                 var message = reason
                                     ? failFormat.replace('%s', function () { return reason; })
-                                    : <?php echo wp_json_encode( __( 'Failed to load services. Save the form and reload the editor to retry.', 'wicket-gf' ) ); ?>;
+                                    : <?php echo wp_json_encode(__('Failed to load services. Save the form and reload the editor to retry.', 'wicket-gf')); ?>;
                                 $notice.html($('<span style="color: #d63638;"></span>').text(message));
                             }
                         },
@@ -1789,12 +1789,12 @@ class ApiDataBind extends \GF_Field
                                 showCustomFieldPath();
                                 var reason = (response.data && typeof response.data === 'string') ? response.data : '';
                                 var failFormat = <?php
-                                    // translators: %s: reason the server returned for the failure.
-                                    echo wp_json_encode( __( 'Failed to load fields: %s', 'wicket-gf' ) );
-                                ?>;
+                // translators: %s: reason the server returned for the failure.
+                echo wp_json_encode(__('Failed to load fields: %s', 'wicket-gf'));
+            ?>;
                                 var message = reason
                                     ? failFormat.replace('%s', function () { return reason; })
-                                    : <?php echo wp_json_encode( __( 'Failed to load fields. Please use custom field path.', 'wicket-gf' ) ); ?>;
+                                    : <?php echo wp_json_encode(__('Failed to load fields. Please use custom field path.', 'wicket-gf')); ?>;
                                 $('.wicket-field-examples').html($('<span style="color: #d63638;"></span>').text(message));
                             }
                         },
