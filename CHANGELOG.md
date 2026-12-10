@@ -5,6 +5,19 @@ This project adheres to [Semantic Versioning](https://semver.org/).
 
 <!-- new releases inserted below this line -->
 
+## [2.15.0] - 2026-12-10
+
+### Added
+- add MDP cache refresh to the GF mapping UI (WWID-3020)
+- scope additional info mapping targets by form entity (WWID-3020)
+
+### Fixed
+- keep discovery cache on failed refresh (WWID-3020 review)
+- escape editor validation strings for JS context (WWID-3020 review)
+- keep editor lists when MDP refresh fails (WWID-3020)
+- harden entity-scoped discovery edges (WWID-3020 review)
+
+
 ## [2.14.4] - 2026-12-10
 
 ### Fixed
