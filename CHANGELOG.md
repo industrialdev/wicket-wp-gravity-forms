@@ -5,6 +5,12 @@ This project adheres to [Semantic Versioning](https://semver.org/).
 
 <!-- new releases inserted below this line -->
 
+## [2.14.4] - 2026-12-10
+
+### Fixed
+- **mdp:** reject non-UUID entity UUID values before any API call #patch
+
+
 ## [2.14.3] - 2026-12-09
 
 ### Added
