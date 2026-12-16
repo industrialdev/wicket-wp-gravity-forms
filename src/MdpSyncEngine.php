@@ -963,7 +963,8 @@ class MdpSyncEngine
      * names to codes when the resolved country is US/CA (Carmen validates
      * state codes only there). Submitted-but-empty parts are kept as '' so a
      * contact update can clear a part the user emptied; the create path drops
-     * them again. Returns null when nothing at all was submitted.
+     * them again. Returns null when nothing at all was submitted, or when the
+     * only content is the auto-submitted or default-filled country.
      *
      * @return array<string, string>|null
      */
@@ -999,6 +1000,10 @@ class MdpSyncEngine
             $value['country_code'] = $this->default_country_code($field, (int) ($entry['form_id'] ?? 0));
         }
 
+        if (!$this->has_user_address_content($value)) {
+            return null;
+        }
+
         $value['country_code'] = $this->to_country_code($value['country_code'] ?? '');
         $value['state_name'] = $this->to_state_code($value['state_name'] ?? '', $value['country_code']);
 
@@ -1030,6 +1035,28 @@ class MdpSyncEngine
         $code = (string) $address_field->get_country_code($value);
 
         return $code !== '' ? $code : $value;
+    }
+
+    /**
+     * Single-country GF layouts submit the country from a hidden default
+     * input, and the fallback path fills it when absent, so the country alone
+     * never proves the respondent entered anything. Treating such a value as
+     * content would push a country-only MDP record and defeat the empty-value
+     * skip in UUID resolution (WWID-3024).
+     */
+    private function has_user_address_content(array $value): bool
+    {
+        foreach ($value as $attr => $part) {
+            if ($attr === 'country_code') {
+                continue;
+            }
+
+            if ((string) $part !== '') {
+                return true;
+            }
+        }
+
+        return false;
     }
 
     /**
