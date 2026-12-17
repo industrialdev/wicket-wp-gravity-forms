@@ -5,6 +5,12 @@ This project adheres to [Semantic Versioning](https://semver.org/).
 
 <!-- new releases inserted below this line -->
 
+## [2.15.1] - 2026-12-17
+
+### Fixed
+- skip country-only address values in MDP sync
+
+
 ## [2.15.0] - 2026-12-10
 
 ### Added
