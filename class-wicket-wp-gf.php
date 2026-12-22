@@ -88,6 +88,28 @@ class Wicket_Gf_Main
     private const LEGACY_CONFIRMATION_FIELD_SELF_QUERY_STRING = 'wicket_self_query_string';
 
     /**
+     * GF field types that store a single scalar string at the top-level entry
+     * key, so a Wicket UUID can be read from them at submit. Multi-input types
+     * (checkbox, name, address) store sub-keys and look empty at $entry[id];
+     * presentation types (html, section, page) store nothing.
+     */
+    private const MDP_UUID_SOURCE_FIELD_TYPES = [
+        'text',
+        'textarea',
+        'hidden',
+        'email',
+        'phone',
+        'number',
+        'website',
+        'radio',
+        'select',
+        'post_custom_field',
+        'wicket_org_search_select',
+        'wicket_data_hidden',
+        'wicket_api_data_bind',
+    ];
+
+    /**
      * Plugin instance.
      * @var Wicket_Gf_Main|null
      */
@@ -1176,6 +1198,19 @@ class Wicket_Gf_Main
     }
 
     /**
+     * @return string[] GF field types allowed as an MDP UUID source.
+     */
+    public static function get_mdp_uuid_source_field_types(): array
+    {
+        return self::MDP_UUID_SOURCE_FIELD_TYPES;
+    }
+
+    public static function is_mdp_uuid_source_field_type(string $type): bool
+    {
+        return in_array($type, self::MDP_UUID_SOURCE_FIELD_TYPES, true);
+    }
+
+    /**
      * Effective UUID source for one mapped field: the field-level selection,
      * else the form-level value as a legacy fallback (WWID-2968). Empty when
      * neither is set.
@@ -1228,17 +1263,26 @@ class Wicket_Gf_Main
         }
 
         $valid_field_ids = [];
+        $field_types = [];
         foreach ($meta['fields'] as $field) {
             if (is_object($field)) {
-                $valid_field_ids[] = (string) ($field->id ?? '');
+                $id = (string) ($field->id ?? '');
+                $type = (string) ($field->type ?? '');
             } elseif (is_array($field)) {
-                $valid_field_ids[] = (string) ($field['id'] ?? '');
+                $id = (string) ($field['id'] ?? '');
+                $type = (string) ($field['type'] ?? '');
+            } else {
+                continue;
             }
+
+            $valid_field_ids[] = $id;
+            $field_types[$id] = $type;
         }
 
         $uuid_source = isset($meta['wicket_mdp_uuid_source_field']) ? (string) $meta['wicket_mdp_uuid_source_field'] : '';
         if ($uuid_source !== '') {
-            if (!in_array($uuid_source, $valid_field_ids, true)) {
+            if (!in_array($uuid_source, $valid_field_ids, true)
+                || !self::is_mdp_uuid_source_field_type($field_types[$uuid_source] ?? '')) {
                 $meta['wicket_mdp_uuid_source_field'] = '';
             }
         }
@@ -1274,7 +1318,11 @@ class Wicket_Gf_Main
                 ? (string) $field->wicket_mdp_uuid_source_field
                 : '';
 
-            if ($field_uuid_source !== '' && !in_array($field_uuid_source, $valid_field_ids, true)) {
+            if ($field_uuid_source !== '' && (
+                !in_array($field_uuid_source, $valid_field_ids, true)
+                || $field_uuid_source === (string) ($field->id ?? '')
+                || !self::is_mdp_uuid_source_field_type($field_types[$field_uuid_source] ?? '')
+            )) {
                 $field->wicket_mdp_uuid_source_field = '';
             }
 
@@ -2031,6 +2079,7 @@ class Wicket_Gf_Main
         <script type='text/javascript'>
             <?php $mdp_editor_payload = $this->get_mdp_editor_payload(); ?>
             var wicketMdpTargetObjects = <?php echo json_encode($mdp_editor_payload['targetObjects']); ?>;
+            var wicketMdpUuidSourceTypes = <?php echo wp_json_encode(self::get_mdp_uuid_source_field_types()); ?>;
 
             // String literals for plain-text sinks (.text(), window.confirm):
             // raw __() + JSON encoding keeps quotes and ampersands readable.
@@ -2364,9 +2413,19 @@ class Wicket_Gf_Main
                 var $select = jQuery('#wicket_mdp_uuid_source_field');
                 var form = wicketGetCurrentFormObject();
                 var fields = (form.fields || []);
+                var currentField = (typeof GetSelectedField === 'function') ? GetSelectedField() : null;
+                var currentId = currentField ? String(rgar(currentField, 'id') || '') : '';
+
+                var isSelectable = function(f) {
+                    return wicketMdpUuidSourceTypes.indexOf(rgar(f, 'type') || '') !== -1
+                        && (!currentId || String(f.id) !== currentId);
+                };
 
                 $select.empty().append('<option value=""><?php esc_html_e('- Select -', 'wicket-gf'); ?></option>');
                 jQuery.each(fields, function(i, f) {
+                    if (!isSelectable(f)) {
+                        return;
+                    }
                     var label = rgar(f, 'label') || rgar(f, 'adminLabel') || '';
                     if (label) {
                         label = label + ' (' + f.id + ')';
@@ -2376,7 +2435,8 @@ class Wicket_Gf_Main
                     $select.append('<option value="' + f.id + '">' + jQuery('<span>').text(label).html() + '</option>');
                 });
 
-                if (selectedValue && fields.some(function(f) { return String(f.id) === String(selectedValue); })) {
+                var selectable = fields.filter(isSelectable);
+                if (selectedValue && selectable.some(function(f) { return String(f.id) === String(selectedValue); })) {
                     $select.val(String(selectedValue));
                 } else if (selectedValue) {
                     // Stale selection: clear the field-level property so the
@@ -2747,8 +2807,29 @@ class Wicket_Gf_Main
                     // Rule 0c: a field-level selection pointing at a deleted
                     // field would be stripped on save, leaving the mapping
                     // unusable. Block the save until it is re-selected.
-                    if (!form.fields.some(function(f) { return String(f.id) === String(fieldUuidSource); })) {
+                    var uuidSourceField = null;
+                    for (var u = 0; u < form.fields.length; u++) {
+                        if (String(form.fields[u].id) === String(fieldUuidSource)) {
+                            uuidSourceField = form.fields[u];
+                            break;
+                        }
+                    }
+                    if (!uuidSourceField) {
                         mdpErrors.push(displayName + ': <?php echo esc_js( __( 'The selected UUID Source Field no longer exists. Re-select it or disable MDP mapping.', 'wicket-gf' ) ); ?>');
+                        continue;
+                    }
+
+                    // Rule 0d: a mapped field cannot use its own value as the
+                    // target UUID (WWID-3155).
+                    if (String(fieldUuidSource) === String(field.id)) {
+                        mdpErrors.push(displayName + ': <?php echo esc_js( __( 'The UUID Source Field cannot be the mapped field itself. Select a different field.', 'wicket-gf' ) ); ?>');
+                        continue;
+                    }
+
+                    // Rule 0e: multi-input and presentation field types look
+                    // empty at submit; only single-value fields can hold a UUID.
+                    if (wicketMdpUuidSourceTypes.indexOf(rgar(uuidSourceField, 'type') || '') === -1) {
+                        mdpErrors.push(displayName + ': <?php echo esc_js( __( 'The selected UUID Source Field cannot hold a UUID at submit. Select a single-value field, such as a hidden text field.', 'wicket-gf' ) ); ?>');
                         continue;
                     }
 
