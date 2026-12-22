@@ -90,8 +90,8 @@ class Wicket_Gf_Main
     /**
      * GF field types that store a single scalar string at the top-level entry
      * key, so a Wicket UUID can be read from them at submit. Multi-input types
-     * (checkbox, name, address, date) store sub-keys and look empty at
-     * $entry[id]; presentation types (html, section, page) store nothing.
+     * (checkbox, name, address) store sub-keys and look empty at $entry[id];
+     * presentation types (html, section, page) store nothing.
      */
     private const MDP_UUID_SOURCE_FIELD_TYPES = [
         'text',
@@ -104,6 +104,9 @@ class Wicket_Gf_Main
         'radio',
         'select',
         'post_custom_field',
+        'wicket_org_search_select',
+        'wicket_data_hidden',
+        'wicket_api_data_bind',
     ];
 
     /**
@@ -1195,14 +1198,6 @@ class Wicket_Gf_Main
     }
 
     /**
-     * Effective UUID source for one mapped field: the field-level selection,
-     * else the form-level value as a legacy fallback (WWID-2968). Empty when
-     * neither is set.
-     *
-     * @param object|array $field GF field object.
-     * @param array        $form  GF form object.
-     */
-    /**
      * @return string[] GF field types allowed as an MDP UUID source.
      */
     public static function get_mdp_uuid_source_field_types(): array
@@ -1215,6 +1210,14 @@ class Wicket_Gf_Main
         return in_array($type, self::MDP_UUID_SOURCE_FIELD_TYPES, true);
     }
 
+    /**
+     * Effective UUID source for one mapped field: the field-level selection,
+     * else the form-level value as a legacy fallback (WWID-2968). Empty when
+     * neither is set.
+     *
+     * @param object|array $field GF field object.
+     * @param array        $form  GF form object.
+     */
     public static function get_effective_mdp_uuid_source(object|array $field, array $form): string
     {
         $field_source = is_object($field)
@@ -2076,7 +2079,7 @@ class Wicket_Gf_Main
         <script type='text/javascript'>
             <?php $mdp_editor_payload = $this->get_mdp_editor_payload(); ?>
             var wicketMdpTargetObjects = <?php echo json_encode($mdp_editor_payload['targetObjects']); ?>;
-            var wicketMdpUuidSourceTypes = <?php echo wp_json_encode(Wicket_Gf_Main::get_mdp_uuid_source_field_types()); ?>;
+            var wicketMdpUuidSourceTypes = <?php echo wp_json_encode(self::get_mdp_uuid_source_field_types()); ?>;
 
             // String literals for plain-text sinks (.text(), window.confirm):
             // raw __() + JSON encoding keeps quotes and ampersands readable.
@@ -2413,14 +2416,14 @@ class Wicket_Gf_Main
                 var currentField = (typeof GetSelectedField === 'function') ? GetSelectedField() : null;
                 var currentId = currentField ? String(rgar(currentField, 'id') || '') : '';
 
+                var isSelectable = function(f) {
+                    return wicketMdpUuidSourceTypes.indexOf(rgar(f, 'type') || '') !== -1
+                        && (!currentId || String(f.id) !== currentId);
+                };
+
                 $select.empty().append('<option value=""><?php esc_html_e('- Select -', 'wicket-gf'); ?></option>');
                 jQuery.each(fields, function(i, f) {
-                    // Only single-value fields can hold a UUID at submit; a
-                    // mapped field cannot point at itself.
-                    if (wicketMdpUuidSourceTypes.indexOf(rgar(f, 'type') || '') === -1) {
-                        return;
-                    }
-                    if (currentId && String(f.id) === currentId) {
+                    if (!isSelectable(f)) {
                         return;
                     }
                     var label = rgar(f, 'label') || rgar(f, 'adminLabel') || '';
@@ -2432,10 +2435,7 @@ class Wicket_Gf_Main
                     $select.append('<option value="' + f.id + '">' + jQuery('<span>').text(label).html() + '</option>');
                 });
 
-                var selectable = fields.filter(function(f) {
-                    return wicketMdpUuidSourceTypes.indexOf(rgar(f, 'type') || '') !== -1
-                        && (!currentId || String(f.id) !== currentId);
-                });
+                var selectable = fields.filter(isSelectable);
                 if (selectedValue && selectable.some(function(f) { return String(f.id) === String(selectedValue); })) {
                     $select.val(String(selectedValue));
                 } else if (selectedValue) {
